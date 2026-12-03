@@ -843,6 +843,8 @@ func installFakeOts(t *testing.T, version string) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOMEDRIVE", "")
+	t.Setenv("HOMEPATH", "")
 	cfg := filepath.Join(home, ".aliyun")
 	require.NoError(t, os.MkdirAll(cfg, 0o755))
 	exec := filepath.Join(cfg, "ts")
