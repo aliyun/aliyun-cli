@@ -162,6 +162,7 @@ func (c *Commando) InitWithCommand(cmd *cli.Command) {
 	cmd.Help = c.help
 	cmd.AutoComplete = c.complete
 	cmd.BeforeParseRoute = c.beforeParseHelpRoute
+	cmd.CheckDetachedValue = c.checkLegacyDetachedValue
 	cmd.BeforeExecute = func(ctx *cli.Context, args []string) {
 		if c.isExtensionInvocation(args) {
 			return
@@ -797,8 +798,13 @@ func (c *Commando) main(ctx *cli.Context, args []string) error {
 		// rpc or restful call
 		// aliyun <productCode> <method> --param1 value1
 		product, _ := c.library.GetProduct(args[0])
+		// explicitVersion is only set when the caller pinned a non-empty
+		// --version; it lets the restful two-args branch resolve the API from
+		// that version instead of the product default.
+		explicitVersion := ""
 		if product.Code != "" {
 			if version, _ := ctx.Flags().Get("version").GetValue(); version != "" {
+				explicitVersion = version
 				if style, ok := c.library.GetStyle(productName, version); ok {
 					product.ApiStyle = style
 				} else {
@@ -816,14 +822,32 @@ func (c *Commando) main(ctx *cli.Context, args []string) error {
 		}
 		// Safety policy is keyed on what the user actually typed, so a rule like `sls:ListProject` matches `aliyun sls ListProject`
 		// regardless of how the cli later dispatches it (REST GET /, RPC, etc.).
-		if err := c.checkSafetyPolicy(ctx, product.Code, args[1], ""); err != nil {
+		// Known products keep their metadata code so the policy diagnostic is
+		// unchanged; products absent from local metadata (--force only) fall back
+		// to the typed name, which would otherwise lose the product segment.
+		policyProduct := product.Code
+		if policyProduct == "" {
+			policyProduct = productName
+		}
+		if err := c.checkSafetyPolicy(ctx, policyProduct, args[1], ""); err != nil {
 			return err
 		}
 		if product.ApiStyle == "restful" {
-			api, found := c.library.GetApi(product.Code, product.Version, args[1])
+			force := ForceFlag(ctx.Flags()).IsAssigned()
+			// `--version V --force` pins the call to version V. Resolving the
+			// API from the product default would miss APIs that only exist in
+			// V, or use a different method/path/parameter set.
+			pinnedVersion := explicitVersion != "" && force
+			apiVersion := product.Version
+			if pinnedVersion {
+				apiVersion = explicitVersion
+			}
+			// Pinned calls prefer the --version definition and only fall back to
+			// the product-default definition when that default version is itself
+			// RESTful; the request still goes out with the pinned version.
+			api, _, found := c.library.SelectTwoArgsRestfulAPI(product.Code, args[1], apiVersion, pinnedVersion)
 			// For restful products, the 2-arg form `aliyun <product> <ApiName>` requires a valid ApiName so we can resolve the underlying Method + PathPattern from metadata.
 			// Otherwise we'd fall through with empty Method/PathPattern and surface the confusing "product 'xxx' need restful call" error from checkRestfulMethod.
-			force := ForceFlag(ctx.Flags()).IsAssigned()
 			if !found {
 				// The api name may be absent only from the LOCAL metadata —
 				// a product with no api definitions at all (Tablestore) or
@@ -834,7 +858,20 @@ func (c *Commando) main(ctx *cli.Context, args []string) error {
 				// invoker resolve a method/path the metadata doesn't have,
 				// so the quote intent always wins here.
 				if EstimateCostFlag(ctx.Flags()).IsAssigned() {
-					return c.processEstimateCostByTriple(ctx, &product, product.Version, args[1])
+					return c.processEstimateCostByTriple(ctx, &product, apiVersion, args[1])
+				}
+				// Neither the pinned version nor a valid RESTful default fallback
+				// defines the API, so never continue with an empty method/path.
+				// Reuse InvalidApiError so the shared normalizer recognizes it in
+				// AI and JSON modes. A local product copy carries the pinned
+				// version and only that version's API candidates, so neither the
+				// message nor the suggestions mix in default-version data; with
+				// no candidates there is nothing to recommend.
+				if pinnedVersion {
+					pinnedProduct := product
+					pinnedProduct.Version = apiVersion
+					pinnedProduct.ApiNames = c.library.GetVersionAPINames(product.Code, apiVersion)
+					return &InvalidApiError{Name: args[1], product: &pinnedProduct, Version: apiVersion}
 				}
 				if !force {
 					return &InvalidApiError{Name: args[1], product: &product}
@@ -882,7 +919,11 @@ func (c *Commando) main(ctx *cli.Context, args []string) error {
 		if find {
 			c.CheckApiParamWithBuildInArgs(ctx, api)
 		}
-		if err := c.checkSafetyPolicy(ctx, product.Code, args[1], args[2]); err != nil {
+		policyProduct := product.Code
+		if policyProduct == "" {
+			policyProduct = productName
+		}
+		if err := c.checkSafetyPolicy(ctx, policyProduct, args[1], args[2]); err != nil {
 			return err
 		}
 		if ShouldUseOpenapi(ctx, &product) {
@@ -1042,18 +1083,9 @@ func isStreamingSSEAPI(productCode string, api *canonicalmeta.API) bool {
 }
 
 func (c *Commando) processInvoke(ctx *cli.Context, productCode string, apiOrMethod string, path string) error {
-	// PascalCase / Restful legacy path still uses the V1 Golang SDK, which does
-	// not support signature V4. Fail closed instead of signing incorrectly.
-	if useV4, err := c.profile.UseSignatureV4(); err != nil {
+	useV4, err := c.profile.UseSignatureV4()
+	if err != nil {
 		return err
-	} else if useV4 {
-		return cli.NewErrorWithTip(
-			fmt.Errorf("signature version v4 is not supported for PascalCase commands yet"),
-			"%s",
-			i18n.T(
-				"Use a kebab-case command instead (for example `aliyun ecs describe-instances`). PascalCase support is planned after migrating off the V1 Golang SDK.",
-				"请改用中划线式命令（例如 `aliyun ecs describe-instances`）。大驼峰式命令将在阶段二迁移到 V2 Golang SDK 后支持签名 V4。",
-			).Text())
 	}
 
 	// create specific invoker
@@ -1084,6 +1116,9 @@ func (c *Commando) processInvoke(ctx *cli.Context, productCode string, apiOrMeth
 	// hit TransToAcsRequest side effects on the way to a quote.
 	if EstimateCostFlag(ctx.Flags()).IsAssigned() {
 		return c.processEstimateCost(ctx, invoker)
+	}
+	if useV4 && legacyAPI != nil && strings.Contains(strings.ToUpper(legacyAPI.Protocol), "SSE") {
+		return fmt.Errorf("SSE API does not support signature version v4")
 	}
 	// process --dryrun
 	if DryRunFlag(ctx.Flags()).IsAssigned() {
@@ -1414,22 +1449,29 @@ func (c *Commando) createInvoker(ctx *cli.Context, productCode string, apiOrMeth
 				"Use `aliyun %s {GET|PUT|POST|DELETE|PATCH} <path> ...`", product.GetLowerCode())
 		}
 
-		if api := c.library.GetCanonicalApi(product.Code, product.Version, ctx.Command().Name); api != nil {
-			return &RestfulInvoker{
-				basicInvoker,
-				method,
-				path,
-				force,
-				api,
-			}, nil
+		// Resolve the canonical parameter definition with the same selection rule
+		// the two-args RESTful entry used, so method/path and parameters always
+		// come from one version. Pinned calls prefer the --version definition and
+		// fall back to the product-default definition only when that default is
+		// RESTful. Only the two-args form sets ctx.Command().Name to the APIName;
+		// the three-args `{METHOD} {path}` form keeps the root command name
+		// ("aliyun"), so its lookup misses and its actual call behavior stays
+		// unchanged.
+		apiVersion := product.Version
+		pinned := false
+		if force {
+			if version, _ := ctx.Flags().Get("version").GetValue(); version != "" {
+				apiVersion = version
+				pinned = true
+			}
 		}
-
+		api, _, _ := c.library.SelectTwoArgsRestfulAPI(product.Code, ctx.Command().Name, apiVersion, pinned)
 		return &RestfulInvoker{
 			basicInvoker,
 			method,
 			path,
 			force,
-			nil,
+			api,
 		}, nil
 	} else {
 		if !force {

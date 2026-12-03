@@ -57,6 +57,36 @@ func TestPrepareCallEnablesSignatureV4(t *testing.T) {
 	}
 }
 
+func TestPrepareCallROAQuery(t *testing.T) {
+	for _, tc := range []struct {
+		version, product, wantPath string
+		queryHasStatus             bool
+	}{
+		{"", "Example", "/agent/test%20agent?status", false},
+		{SignatureVersionV4, "Example", "/agent/test%20agent", true},
+		{SignatureVersionV4, "fnf", "/agent/test%20agent?status", false},
+	} {
+		ec := &ExecContext{
+			API:        &meta.API{ProductCode: tc.product, Style: meta.StyleROA, URL: "/agent/test agent?status"},
+			Credential: staticAKCredential(t), SignatureVersion: tc.version, Region: "cn-hangzhou", Endpoint: "fixture.invalid",
+		}
+		req, err := Assemble(ec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call, err := prepareCall(ec, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path := tea.StringValue(call.params.Pathname); path != tc.wantPath {
+			t.Errorf("%s/%q: SDK path %q, want %q", tc.product, tc.version, path, tc.wantPath)
+		}
+		if status, ok := call.request.Query["status"]; ok != tc.queryHasStatus || (ok && (status == nil || *status != "")) {
+			t.Errorf("%s/%q: unexpected SDK query %v", tc.product, tc.version, call.request.Query)
+		}
+	}
+}
+
 func TestPrepareCallRejectsUnsupportedSignatureVersion(t *testing.T) {
 	for _, version := range []string{"v1", "v2", "v3"} {
 		ec := &ExecContext{

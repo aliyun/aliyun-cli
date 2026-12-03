@@ -2,6 +2,7 @@ package ossutil
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -51,6 +52,7 @@ var (
 	getLatestOssUtilVersionFunc = GetLatestOssUtilVersion
 	downloadAndUnzipFunc        = DownloadAndUnzip
 	execCommandFunc             = exec.Command
+	execCommandContextFunc      = exec.CommandContext
 	httpGetFunc                 = cloudendpoint.HTTPGet
 	timeNowFunc                 = time.Now
 	// runtime hooks for test
@@ -132,30 +134,6 @@ func (c *Context) Run(args []string) error {
 		err = c.UpdateCheckCacheTime()
 		if err != nil {
 			return err
-		}
-	} else {
-		needCheckVersion := c.NeedCheckVersion()
-		if needCheckVersion {
-			latestVersionRemote, err := getLatestOssUtilVersionFunc()
-			if err != nil {
-				return err
-			}
-			c.versionRemote = latestVersionRemote
-			err = c.GetLocalVersion()
-			if err != nil {
-				return err
-			}
-			if c.versionLocal != c.versionRemote {
-				err := c.Install()
-				if err != nil {
-					return err
-				}
-			}
-			// 更新版本检查时间
-			err = c.UpdateCheckCacheTime()
-			if err != nil {
-				return err
-			}
 		}
 	}
 	// 这里不再需要重新 parse，上游已经解析，直接获取凭证即可
@@ -329,6 +307,31 @@ func (c *Context) Install() (err error) {
 	return nil
 }
 
+// Upgrade installs the latest ossutil release for the current platform. It
+// backs `aliyun extension update --name ossutil`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	c.InitBasicInfo()
+	c.CheckOsTypeAndArch()
+	if c.useExternalBinary {
+		return fmt.Errorf("ossutil is managed externally via ALIBABA_CLOUD_OSSUTIL_EXEC_PATH; unset it to let `aliyun extension update` manage the binary")
+	}
+	if !c.osSupport {
+		return fmt.Errorf("your os type %s and arch %s is not supported now", c.osType, c.osArch)
+	}
+	latest, err := getLatestOssUtilVersionFunc()
+	if err != nil {
+		return err
+	}
+	c.versionRemote = latest
+	if err := c.Install(); err != nil {
+		return err
+	}
+	_ = c.UpdateCheckCacheTime()
+	fmt.Fprintf(ctx.Stdout(), "ossutil updated to %s.\n", latest)
+	return nil
+}
+
 func DownloadAndUnzip(url string, destFile string, exeFilePath string, extractCenterDir string) (err error) {
 	var tempPaths []string
 	defer func() {
@@ -460,11 +463,17 @@ func unzip(src, dest string) (err error) {
 }
 
 func (c *Context) GetLocalVersion() error {
+	return c.GetLocalVersionContext(context.Background())
+}
+
+// GetLocalVersionContext runs the version query under ctx so a canceled
+// update check kills the probe instead of leaving it running.
+func (c *Context) GetLocalVersionContext(ctx context.Context) error {
 	if !c.installed {
 		c.versionLocal = ""
 		return fmt.Errorf("ossutil not installed")
 	}
-	cmd := execCommandFunc(c.execFilePath, "version")
+	cmd := execCommandContextFunc(ctx, c.execFilePath, "version")
 	output, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("failed to execute %s %s: %v", c.execFilePath, "version", err)

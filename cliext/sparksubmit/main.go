@@ -28,6 +28,9 @@ func NewSparkSubmitCommand() *cli.Command {
 		c := NewContext(ctx)
 		err := c.Run(args)
 		if exitErr, ok := err.(*ExitError); ok {
+			// Surface any cached update notice before the direct exit; the
+			// subprocess already wrote its own output.
+			ctx.RenderUpdateNoticesTextOnly(ctx.Stderr())
 			cli.Exit(exitErr.ExitCode())
 			return nil
 		}

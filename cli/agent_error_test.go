@@ -164,6 +164,60 @@ func TestAgentErrorOmitsEmptyOptionalFields(t *testing.T) {
 	assert.NotContains(t, string(encoded), "command")
 }
 
+func TestAgentErrorEnvelopeCarriesAccessDeniedDetailVerbatim(t *testing.T) {
+	detail := map[string]interface{}{
+		"AuthAction":       "ecs:DescribeInstances",
+		"NoPermissionType": "ImplicitDeny",
+		"PolicyType":       "AccountLevelIdentityBasedPolicy",
+	}
+	err := NewAgentError(AgentErrorEnvelope{
+		Message:            "denied",
+		ErrorCode:          "Forbidden.RAM",
+		AccessDeniedDetail: detail,
+		Recovery: AgentErrorRecovery{
+			Action: "diagnose_error_code",
+			Hint:   "Look up diagnostic solutions for error code Forbidden.RAM.",
+		},
+	}, errors.New("denied"))
+	require.NotNil(t, err)
+	assert.Equal(t, detail, err.Envelope().AccessDeniedDetail)
+	assert.Equal(t, detail, err.WithSchemaVersion().Envelope().AccessDeniedDetail)
+
+	encoded, marshalErr := json.Marshal(err.WithSchemaVersion().Envelope())
+	require.NoError(t, marshalErr)
+	assert.JSONEq(t, `{
+		"schemaVersion":"v1",
+		"message":"denied",
+		"error_code":"Forbidden.RAM",
+		"access_denied_detail":{
+			"AuthAction":"ecs:DescribeInstances",
+			"NoPermissionType":"ImplicitDeny",
+			"PolicyType":"AccountLevelIdentityBasedPolicy"
+		},
+		"recovery":{
+			"action":"diagnose_error_code",
+			"hint":"Look up diagnostic solutions for error code Forbidden.RAM."
+		}
+	}`, string(encoded))
+}
+
+func TestAgentErrorEnvelopeOmitsAbsentAccessDeniedDetail(t *testing.T) {
+	err := NewAgentError(AgentErrorEnvelope{
+		Message:   "server error Forbidden.RAM",
+		ErrorCode: "Forbidden.RAM",
+		Recovery: AgentErrorRecovery{
+			Action: "diagnose_error_code",
+			Hint:   "Look up diagnostic solutions for error code Forbidden.RAM.",
+		},
+	}, errors.New("server error Forbidden.RAM"))
+	require.NotNil(t, err)
+	assert.Nil(t, err.Envelope().AccessDeniedDetail)
+
+	encoded, marshalErr := json.Marshal(err.Envelope())
+	require.NoError(t, marshalErr)
+	assert.NotContains(t, string(encoded), "access_denied_detail")
+}
+
 func TestAIModeEnableHintsShareStableContent(t *testing.T) {
 	assert.Equal(t, "export ALIBABA_CLOUD_CLI_AI_MODE=1", NewAIModeHint().Command)
 	assert.Equal(t, "Enable AI Mode for compact Help, structured JSON errors, and actionable recovery guidance.", NewAIModeHint().Message)

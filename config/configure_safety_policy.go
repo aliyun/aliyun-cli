@@ -35,11 +35,11 @@ func NewConfigureSafetyPolicyCommand() *cli.Command {
 			"管理安全策略和人工确认规则"),
 		Usage: "safety-policy [command] [--config-path <configPath>]",
 		Long: i18n.T(
-			`Configure safety policy to deny or require confirmation for destructive operations.
+			`Configure safety policy to allow, deny, or require confirmation for operations.
 Rules match command spelling case-insensitively, with * as a wildcard; API aliases are not expanded.
 For example, ecs:DeleteInstance does not match ecs:delete-instance. Add a rule for each spelling you use.
 The first matching rule wins; unmatched commands are allowed.`,
-			`配置安全策略，用于拒绝或要求确认破坏性操作。
+			`配置安全策略，用于允许、拒绝或要求确认操作。
 规则按命令写法匹配，不区分大小写，支持 * 通配符；不会展开 API 别名。
 例如 ecs:DeleteInstance 不匹配 ecs:delete-instance，需要分别配置所使用的写法。
 第一条匹配的规则生效；未匹配的命令允许执行。`),
@@ -70,8 +70,8 @@ The first matching rule wins; unmatched commands are allowed.`,
 		AssignedMode: cli.AssignedOnce,
 		Persistent:   true,
 		Short: i18n.T(
-			"action for rule: deny or confirm",
-			"规则动作: deny 或 confirm"),
+			"rule action: allow, deny, or confirm",
+			"规则动作: allow、deny 或 confirm"),
 	})
 
 	AddFlags(cmd.Flags())
@@ -160,7 +160,7 @@ func newConfigureSafetyPolicyDisableCommand() *cli.Command {
 func newConfigureSafetyPolicyAddCommand() *cli.Command {
 	return &cli.Command{
 		Name:  "add",
-		Usage: "add --pattern <pattern> --action <deny|confirm|forbid> [--config-path <configPath>]",
+		Usage: "add --pattern <pattern> --action <allow|deny|confirm> [--config-path <configPath>]",
 		Short: i18n.T("add or update a safety rule", "添加或更新安全规则"),
 		Run: func(ctx *cli.Context, args []string) error {
 			if len(args) > 0 {
@@ -237,12 +237,12 @@ func doSafetyPolicyAdd(ctx *cli.Context, configDir string, policy *safety.Policy
 	}
 	actionStr, ok := ctx.Flags().Get("action").GetValue()
 	if !ok || actionStr == "" {
-		return fmt.Errorf("--action is required for add (deny or confirm)")
+		return fmt.Errorf("--action is required for add (allow, deny, or confirm)")
 	}
 
 	action := safety.Action(actionStr)
-	if action != safety.ActionDeny && action != safety.ActionConfirm && action != safety.ActionForbid {
-		return fmt.Errorf("action must be deny, confirm, or forbid")
+	if action != safety.ActionAllow && action != safety.ActionDeny && action != safety.ActionConfirm && action != safety.ActionForbid {
+		return fmt.Errorf("action must be allow, deny, or confirm")
 	}
 
 	// Check if rule already exists, update it

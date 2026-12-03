@@ -4368,6 +4368,227 @@ func TestMain_SafetyPolicyEnforcement(t *testing.T) {
 	})
 }
 
+// useNonInteractiveStdin swaps os.Stdin for a pipe so the safety confirm path
+// deterministically takes its non-interactive branch and never blocks on a TTY.
+func useNonInteractiveStdin(t *testing.T) {
+	t.Helper()
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	original := os.Stdin
+	os.Stdin = reader
+	t.Cleanup(func() {
+		os.Stdin = original
+		_ = reader.Close()
+		_ = writer.Close()
+	})
+}
+
+// TestMain_SafetyPolicyUnknownProductWithForce covers the --force path for
+// products absent from local metadata: the policy key must keep the product
+// name the user typed instead of the empty product.Code, while deny/confirm
+// rules and the non-force product check stay unchanged.
+func TestMain_SafetyPolicyUnknownProductWithForce(t *testing.T) {
+	originalArgs := os.Args
+	defer func() { os.Args = originalArgs }()
+
+	newCtx := func(t *testing.T) (*cli.Context, *Commando, *bytes.Buffer) {
+		t.Helper()
+		stdout := new(bytes.Buffer)
+		stderr := new(bytes.Buffer)
+		ctx := cli.NewCommandContext(stdout, stderr)
+		profile := config.Profile{
+			Language:        "en",
+			Mode:            "AK",
+			AccessKeyId:     "test-ak",
+			AccessKeySecret: "test-sk",
+			RegionId:        "cn-hangzhou",
+		}
+		command := NewCommando(stdout, profile)
+		cmd := &cli.Command{}
+		cmd.EnableUnknownFlag = true
+		command.InitWithCommand(cmd)
+		AddFlags(cmd.Flags())
+		config.AddFlags(cmd.Flags())
+		ctx.EnterCommand(cmd)
+		ctx.Command().Short = &i18n.Text{}
+		return ctx, command, stdout
+	}
+
+	setupPolicy := func(t *testing.T, rules []safety.Rule) {
+		t.Helper()
+		testHome := t.TempDir()
+		cleanup := setTestHomeDir(t, testHome)
+		t.Cleanup(cleanup)
+		writeMinimalConfigJSON(t, testHome)
+		writeSafetyPolicy(t, testHome, rules)
+	}
+
+	assignForceDryRun := func(ctx *cli.Context) {
+		ForceFlag(ctx.Flags()).SetAssigned(true)
+		DryRunFlag(ctx.Flags()).SetAssigned(true)
+		endpointFlag := config.EndpointFlag(ctx.Flags())
+		endpointFlag.SetValue("cdt.aliyuncs.com")
+		endpointFlag.SetAssigned(true)
+		versionFlag := VersionFlag(ctx.Flags())
+		versionFlag.SetValue("2021-08-13")
+		versionFlag.SetAssigned(true)
+	}
+
+	t.Run("2-arg RPC: typed product name matches the specific allow", func(t *testing.T) {
+		setupPolicy(t, []safety.Rule{
+			{Pattern: "cdt:GetProductCdtUpgradeInfo", Action: safety.ActionAllow},
+			{Pattern: "cdt:get-product-cdt-upgrade-info", Action: safety.ActionAllow},
+			{Pattern: "*", Action: safety.ActionDeny},
+		})
+
+		ctx, command, stdout := newCtx(t)
+		assignForceDryRun(ctx)
+		args := []string{"cdt", "GetProductCdtUpgradeInfo"}
+		os.Args = append([]string{"aliyun"}, args...)
+
+		err := command.main(ctx, args)
+		assert.NoError(t, err)
+		assert.Contains(t, stdout.String(), "Skip invoke in dry-run mode")
+		assert.Contains(t, stdout.String(), "GetProductCdtUpgradeInfo")
+	})
+
+	t.Run("3-arg REST: typed product name matches the specific allow", func(t *testing.T) {
+		setupPolicy(t, []safety.Rule{
+			{Pattern: "cdt:GET/upgrade-info", Action: safety.ActionAllow},
+			{Pattern: "*", Action: safety.ActionDeny},
+		})
+
+		ctx, command, stdout := newCtx(t)
+		assignForceDryRun(ctx)
+		args := []string{"cdt", "GET", "/upgrade-info"}
+		os.Args = append([]string{"aliyun"}, args...)
+
+		err := command.main(ctx, args)
+		assert.NoError(t, err)
+		assert.Contains(t, stdout.String(), "Skip invoke in dry-run mode")
+	})
+
+	t.Run("3-arg REST: deny still blocks and reports the typed product name", func(t *testing.T) {
+		setupPolicy(t, []safety.Rule{{Pattern: "*", Action: safety.ActionDeny}})
+
+		ctx, command, _ := newCtx(t)
+		assignForceDryRun(ctx)
+		args := []string{"cdt", "GET", "/upgrade-info"}
+		os.Args = append([]string{"aliyun"}, args...)
+
+		err := command.main(ctx, args)
+		if assert.Error(t, err) {
+			assert.Contains(t, err.Error(), "blocked by safety policy")
+			assert.Contains(t, err.Error(), "cdt GET /upgrade-info")
+		}
+	})
+
+	t.Run("catch-all deny still blocks and reports the typed product name", func(t *testing.T) {
+		setupPolicy(t, []safety.Rule{{Pattern: "*", Action: safety.ActionDeny}})
+
+		ctx, command, _ := newCtx(t)
+		assignForceDryRun(ctx)
+		args := []string{"cdt", "GetProductCdtUpgradeInfo"}
+		os.Args = append([]string{"aliyun"}, args...)
+
+		err := command.main(ctx, args)
+		if assert.Error(t, err) {
+			assert.Contains(t, err.Error(), "blocked by safety policy")
+			assert.Contains(t, err.Error(), "cdt GetProductCdtUpgradeInfo")
+		}
+	})
+
+	t.Run("explicit deny on the typed product name still wins", func(t *testing.T) {
+		setupPolicy(t, []safety.Rule{
+			{Pattern: "cdt:GetProductCdtUpgradeInfo", Action: safety.ActionDeny},
+		})
+
+		ctx, command, _ := newCtx(t)
+		assignForceDryRun(ctx)
+		args := []string{"cdt", "GetProductCdtUpgradeInfo"}
+		os.Args = append([]string{"aliyun"}, args...)
+
+		err := command.main(ctx, args)
+		if assert.Error(t, err) {
+			assert.Contains(t, err.Error(), "blocked by safety policy")
+			assert.Contains(t, err.Error(), "cdt:GetProductCdtUpgradeInfo")
+		}
+	})
+
+	t.Run("confirm rule is not skipped by force alone", func(t *testing.T) {
+		t.Setenv("ALIBABA_CLOUD_SAFETY_SKIP_CONFIRM", "")
+		useNonInteractiveStdin(t)
+		setupPolicy(t, []safety.Rule{
+			{Pattern: "cdt:GetProductCdtUpgradeInfo", Action: safety.ActionConfirm},
+			{Pattern: "*", Action: safety.ActionDeny},
+		})
+
+		ctx, command, _ := newCtx(t)
+		assignForceDryRun(ctx)
+		args := []string{"cdt", "GetProductCdtUpgradeInfo"}
+		os.Args = append([]string{"aliyun"}, args...)
+
+		err := command.main(ctx, args)
+		if assert.Error(t, err) {
+			assert.Contains(t, err.Error(), "Safety policy requires confirmation")
+			assert.Contains(t, err.Error(), "cdt GetProductCdtUpgradeInfo")
+		}
+	})
+
+	t.Run("yes confirms an unknown product under force", func(t *testing.T) {
+		setupPolicy(t, []safety.Rule{
+			{Pattern: "cdt:GetProductCdtUpgradeInfo", Action: safety.ActionConfirm},
+			{Pattern: "*", Action: safety.ActionDeny},
+		})
+
+		ctx, command, stdout := newCtx(t)
+		assignForceDryRun(ctx)
+		YesFlag(ctx.Flags()).SetAssigned(true)
+		args := []string{"cdt", "GetProductCdtUpgradeInfo"}
+		os.Args = append([]string{"aliyun"}, args...)
+
+		err := command.main(ctx, args)
+		assert.NoError(t, err)
+		assert.Contains(t, stdout.String(), "Skip invoke in dry-run mode")
+	})
+
+	t.Run("known product keeps the metadata code in the diagnostic", func(t *testing.T) {
+		setupPolicy(t, []safety.Rule{{Pattern: "ecs:*", Action: safety.ActionDeny}})
+
+		ctx, command, _ := newCtx(t)
+		ForceFlag(ctx.Flags()).SetAssigned(true)
+		DryRunFlag(ctx.Flags()).SetAssigned(true)
+		args := []string{"ecs", "DescribeRegions"}
+		os.Args = append([]string{"aliyun"}, args...)
+
+		err := command.main(ctx, args)
+		if assert.Error(t, err) {
+			assert.Contains(t, err.Error(), "Ecs DescribeRegions")
+			assert.Contains(t, err.Error(), "ecs:*")
+		}
+	})
+
+	t.Run("without force an unknown product is still rejected", func(t *testing.T) {
+		setupPolicy(t, []safety.Rule{
+			{Pattern: "cdt:GetProductCdtUpgradeInfo", Action: safety.ActionAllow},
+			{Pattern: "*", Action: safety.ActionDeny},
+		})
+
+		ctx, command, _ := newCtx(t)
+		DryRunFlag(ctx.Flags()).SetAssigned(true)
+		args := []string{"cdt", "GetProductCdtUpgradeInfo"}
+		os.Args = append([]string{"aliyun"}, args...)
+
+		err := command.main(ctx, args)
+		var invalid *InvalidProductError
+		if assert.ErrorAs(t, err, &invalid) {
+			assert.Equal(t, "cdt", invalid.Code)
+		}
+	})
+}
+
 func TestMain_SafetyPolicyLoadFailureDoesNotFailOpen(t *testing.T) {
 	originalArgs := os.Args
 	defer func() { os.Args = originalArgs }()

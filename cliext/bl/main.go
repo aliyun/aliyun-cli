@@ -17,6 +17,9 @@ func NewBlCommand() *cli.Command {
 		Run: func(ctx *cli.Context, args []string) error {
 			if err := NewContext(ctx).Run(args); err != nil {
 				if exitErr, ok := err.(*ExitError); ok {
+					// Surface any cached update notice before the direct exit; the
+					// subprocess already wrote its own output.
+					ctx.RenderUpdateNoticesTextOnly(ctx.Stderr())
 					cli.Exit(exitErr.Code)
 					return nil
 				}

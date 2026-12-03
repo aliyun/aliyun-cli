@@ -55,6 +55,12 @@ type UpdateResult struct {
 	RequiresCLIUpgrade     bool   `json:"requires_cli_upgrade,omitempty"`
 	Status                 string `json:"status"`
 	Command                string `json:"command,omitempty"`
+	// VersionKind declares how Current and Latest are compared for this entry.
+	VersionKind string `json:"version_kind,omitempty"`
+	// Owner names the root command that owns an external extension.
+	Owner string `json:"owner,omitempty"`
+	// Error carries the failure reason of a check or update for an entry.
+	Error string `json:"error,omitempty"`
 }
 
 type UpdateReport struct {
@@ -125,7 +131,7 @@ func CompareUpdates(local *LocalManifest, index *Index, cliVersion string) Updat
 					item.Status = "unsupported_platform"
 				} else {
 					// Use a shell-safe canonical name; never display an index-supplied command.
-					item.Command = "aliyun plugin update --name " + shellName(name)
+					item.Command = ExtensionUpdateCommand(name)
 					if compareVersion(installed.Version, latest) < 0 {
 						item.Status, item.UpdateAvailable = "update_available", true
 					}
@@ -143,6 +149,14 @@ func CompareUpdates(local *LocalManifest, index *Index, cliVersion string) Updat
 	}
 	sort.Slice(r.Plugins, func(i, j int) bool { return r.Plugins[i].Name < r.Plugins[j].Name })
 	return r
+}
+
+// ExtensionUpdateCommand is the single update guidance for both external
+// extensions and self-managed plugins. Text, JSON and reminder paths share it
+// so cached entries that predate the unified command cannot keep advertising
+// the legacy `aliyun plugin update` entry point.
+func ExtensionUpdateCommand(name string) string {
+	return "aliyun extension update --name " + shellName(name)
 }
 
 func shellName(name string) string {

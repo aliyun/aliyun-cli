@@ -159,26 +159,31 @@ func (c *Context) EnsureInstalledAndUpdated() error {
 		return nil
 	}
 
-	if !c.NeedCheckVersion() {
-		return nil
-	}
+	return nil
+}
 
-	latestVersion, err := getLatestCms2VersionFunc()
+// Upgrade installs the latest cms2 release. It backs
+// `aliyun extension update --name cms2`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	c.InitBasicInfo()
+	c.CheckOsTypeAndArch()
+	if os.Getenv("ALIBABA_CLOUD_CMS2_EXEC_PATH") != "" {
+		return fmt.Errorf("cms2 is managed externally via ALIBABA_CLOUD_CMS2_EXEC_PATH; unset it to let `aliyun extension update` manage the binary")
+	}
+	if !c.osSupport {
+		return fmt.Errorf("your os type %s and arch %s is not supported now", c.osType, c.osArch)
+	}
+	latest, err := getLatestCms2VersionFunc()
 	if err != nil {
-		return nil
+		return err
 	}
-	c.versionRemote = latestVersion
-
-	if err := c.GetLocalVersion(); err != nil {
-		return nil
+	c.versionRemote = latest
+	if err := c.Install(); err != nil {
+		return err
 	}
-	if c.versionLocal != c.versionRemote {
-		if err := c.Install(); err != nil {
-			return nil
-		}
-	}
-
 	_ = c.UpdateCheckCacheTime()
+	fmt.Fprintf(ctx.Stdout(), "cms2 updated to %s.\n", latest)
 	return nil
 }
 

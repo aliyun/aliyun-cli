@@ -52,7 +52,7 @@ func TestUpgradeCheckOutputFormatsPreserveFailureExitCode(t *testing.T) {
 			} else {
 				require.Contains(t, got.stdout, "Update check: Incomplete; some checks failed")
 				require.Contains(t, got.stdout, "Status: Check failed")
-				require.Contains(t, got.stdout, "No plugins installed.")
+				require.Contains(t, got.stdout, "No extensions installed.")
 			}
 		})
 	}
@@ -83,8 +83,10 @@ func TestNotifierPreservesSuccessAndFailureProcessResults(t *testing.T) {
 			dir := filepath.Join(home, ".aliyun")
 			require.NoError(t, os.MkdirAll(filepath.Join(dir, "update-notifier-cache"), 0700))
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"current":"default","profiles":[{"name":"default","mode":"Anonymous","language":"en","region_id":"cn-hangzhou"}]}`), 0600))
-			scope, _ := json.Marshal([]string{filepath.Join(dir, "plugins"), "https://aliyuncli.alicdn.com/plugins-v2", "cn", ""})
-			sum := sha256.Sum256(scope)
+			// The check cache is shared per config directory; only the endpoint
+			// suffix keys it, so plugin scope changes cannot move this fixture.
+			cacheKey, _ := json.Marshal([]string{""})
+			sum := sha256.Sum256(cacheKey)
 			state, _ := json.Marshal(map[string]any{"attempt_at": time.Now(), "cli_valid_until": time.Now().Add(24 * time.Hour), "cli": map[string]any{"current": cli.Version, "latest": "99.0.0", "target": "99.0.0", "status": "update_available", "update_available": true}})
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "update-notifier-cache", hex.EncodeToString(sum[:16])+".json"), state, 0600))
 			baseline := runTelemetryPermissionCommand(t, home, true, args, updatenotifier.DisableEnv+"=1")
@@ -147,9 +149,11 @@ func TestNotifierPreservesLegacySDKResponses(t *testing.T) {
 			require.NoError(t, os.MkdirAll(cacheDir, 0700))
 			// These fixture credentials are sent only to the local test server.
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"current":"default","profiles":[{"name":"default","mode":"AK","access_key_id":"fixture-id","access_key_secret":"fixture-secret","language":"en","region_id":"cn-hangzhou"}]}`), 0600))
-			scope, err := json.Marshal([]string{filepath.Join(dir, "plugins"), "https://aliyuncli.alicdn.com/plugins-v2", "cn", ""})
+			// The check cache is shared per config directory; only the endpoint
+			// suffix keys it, so plugin scope changes cannot move this fixture.
+			cacheKey, err := json.Marshal([]string{""})
 			require.NoError(t, err)
-			sum := sha256.Sum256(scope)
+			sum := sha256.Sum256(cacheKey)
 			state, err := json.Marshal(map[string]any{"attempt_at": time.Now(), "cli_valid_until": time.Now().Add(24 * time.Hour), "cli": map[string]any{"current": cli.Version, "latest": "99.0.0", "target": "99.0.0", "status": "update_available", "update_available": true}})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(cacheDir, hex.EncodeToString(sum[:16])+".json"), state, 0600))

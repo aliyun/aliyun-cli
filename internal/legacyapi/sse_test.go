@@ -106,6 +106,19 @@ func TestStreamSSEUsesV3SignatureAndStreamsIncrementally(t *testing.T) {
 	require.Empty(t, facts.signatureMethod)
 }
 
+func TestStreamSSEPreservesBareQuery(t *testing.T) {
+	c, r := sseFixture(t)
+	r.PathPattern = "/agent/test?status"
+	r.QueryParams = map[string]string{"page": "2"}
+	var target string
+	c.SetTransport(roundTrip(func(h *http.Request) (*http.Response, error) {
+		target = h.URL.RequestURI()
+		return reply(200, ""), nil
+	}))
+	require.NoError(t, c.StreamSSE(r, nil))
+	require.Equal(t, "/agent/test?status&RegionId=cn-hangzhou&page=2", target)
+}
+
 func TestStreamSSEReturnsServerErrorWithoutDeadlock(t *testing.T) {
 	c, r := sseFixture(t)
 	c.SetTransport(roundTrip(func(*http.Request) (*http.Response, error) {

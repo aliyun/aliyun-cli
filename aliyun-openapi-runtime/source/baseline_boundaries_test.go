@@ -92,6 +92,22 @@ func TestBaselineMalformedCatalogDoesNotBlockIndependentAPIMetadata(t *testing.T
 	}
 }
 
+func TestBaselinePreservesRegisteredProductCode(t *testing.T) {
+	for _, tc := range []struct{ record, catalogCode string }{
+		{`"product_code":"DAS",`, "das"},
+		{"", "DAS"},
+	} {
+		fsys := fstest.MapFS{
+			"metadatas/products.json":   {Data: []byte(`{"products":[{"code":"` + tc.catalogCode + `"}]}`)},
+			"canonical/das/v1/Run.json": {Data: []byte(`{` + tc.record + `"name":"Run","operation":{"api_version":"v1"}}`)},
+		}
+		api, err := NewBaselineSource(fsys, "test").LoadAPI("das", "v1", "Run")
+		if err != nil || api.ProductCode != "DAS" {
+			t.Fatalf("LoadAPI(%q) = %#v, %v", tc.record, api, err)
+		}
+	}
+}
+
 func TestBaselineAPILookupsDistinguishMissingUnreadableAndMalformedEntries(t *testing.T) {
 	for _, lookup := range []string{"index", "api"} {
 		for _, failure := range []string{"missing volume", "missing entry", "unreadable volume", "unreadable entry", "malformed JSON"} {

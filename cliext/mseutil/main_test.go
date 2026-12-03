@@ -2,6 +2,7 @@ package mseutil
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -72,7 +73,7 @@ func TestMseutilCommandRunInstalledSkipNetwork(t *testing.T) {
 	oldGet := getConfigurePathFunc
 	oldGetVersion := getRemoteBinaryVersionFunc
 	getConfigurePathFunc = func() string { return tmpDir }
-	getRemoteBinaryVersionFunc = func(url string) (string, error) { return "etag-v1", nil }
+	getRemoteBinaryVersionFunc = func(_ context.Context, url string) (string, error) { return "etag-v1", nil }
 	defer func() {
 		getConfigurePathFunc = oldGet
 		getRemoteBinaryVersionFunc = oldGetVersion

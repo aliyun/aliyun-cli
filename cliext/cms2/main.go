@@ -42,6 +42,9 @@ func NewCms2Command() *cli.Command {
 					// an error — returning an error causes the CLI framework
 					// to print an ANSI-colored "ERROR: ..." line on stdout,
 					// which corrupts the subprocess's JSON stream.
+					// The subprocess writes a single JSON envelope to the
+					// connected streams; appending a text update notice would
+					// make that output unparseable, so keep it untouched.
 					cli.Exit(exitErr.Code)
 					// cli.Exit normally terminates the process.
 					// It returns only when exit handling is disabled by tests;

@@ -103,6 +103,41 @@ func TestPolicy_Check_Allow(t *testing.T) {
 	assert.Equal(t, ActionAllow, result.Action)
 }
 
+// A precise allow rule placed before a broad deny rule creates an exception,
+// and the first matching rule still wins when the order is reversed.
+func TestPolicy_Check_FirstMatchOrderingWithAllow(t *testing.T) {
+	allowFirst := &Policy{
+		Enabled: true,
+		Rules: []Rule{
+			{Pattern: "ecs:DescribeInstances", Action: ActionAllow},
+			{Pattern: "ecs:*", Action: ActionDeny},
+		},
+	}
+	describe := allowFirst.Check(CommandInfo{Product: "ecs", ApiOrMethod: "DescribeInstances"})
+	assert.True(t, describe.Matched)
+	assert.Equal(t, ActionAllow, describe.Action)
+	assert.Equal(t, "ecs:DescribeInstances", describe.Rule.Pattern)
+
+	deleteResult := allowFirst.Check(CommandInfo{Product: "ecs", ApiOrMethod: "DeleteInstance"})
+	assert.True(t, deleteResult.Matched)
+	assert.Equal(t, ActionDeny, deleteResult.Action)
+
+	denyFirst := &Policy{
+		Enabled: true,
+		Rules: []Rule{
+			{Pattern: "ecs:*", Action: ActionDeny},
+			{Pattern: "ecs:DescribeInstances", Action: ActionAllow},
+		},
+	}
+	reversed := denyFirst.Check(CommandInfo{Product: "ecs", ApiOrMethod: "DescribeInstances"})
+	assert.True(t, reversed.Matched)
+	assert.Equal(t, ActionDeny, reversed.Action)
+
+	unmatched := allowFirst.Check(CommandInfo{Product: "cs", ApiOrMethod: "DescribeClusters"})
+	assert.False(t, unmatched.Matched)
+	assert.Equal(t, ActionAllow, unmatched.Action)
+}
+
 func TestPolicy_Check_ForbidAlias(t *testing.T) {
 	policy := &Policy{
 		Enabled: true,

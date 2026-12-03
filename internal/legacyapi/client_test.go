@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/md5"
 	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
@@ -17,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	popgateway "github.com/alibabacloud-go/alibabacloud-gateway-pop/client"
+	"github.com/alibabacloud-go/tea/dara"
 	"github.com/stretchr/testify/require"
 )
 
@@ -33,6 +36,117 @@ func fixture(t *testing.T) (*Client, *Request) {
 	r := NewRequest()
 	r.Domain, r.Scheme, r.Product, r.Version, r.ApiName = "fixture.invalid", "https", "Ecs", "2014-05-26", "DescribeInstances"
 	return c, r
+}
+
+func TestV4ROASignsWireTarget(t *testing.T) {
+	for _, tc := range []struct {
+		name, pattern, agent, wantPath string
+		wantQuery                      url.Values
+	}{
+		{"plain", "/agent/[agentName]", "test_agent", "/agent/test_agent", url.Values{"page": {"2"}}},
+		{"GetAgentStatus", "/agent/[agentName]?status", "test_agent_name", "/agent/test_agent_name", url.Values{"status": {""}, "page": {"2"}}},
+		{"space", "/agent/[agentName]", "test agent", "/agent/test%20agent", url.Values{"page": {"2"}}},
+		{"unicode", "/agent/[agentName]", "中文", "/agent/%E4%B8%AD%E6%96%87", url.Values{"page": {"2"}}},
+		{"encoded", "/agent/[agentName]", "a%2Fb", "/agent/a%2Fb", url.Values{"page": {"2"}}},
+		{"literal question mark", "/agent/[agentName]?status", "a?b#c", "/agent/a%3Fb%23c", url.Values{"status": {""}, "page": {"2"}}},
+		{"query placeholder", "/agent/status?filter=[agentName]", "a&b+1", "/agent/status", url.Values{"filter": {"a&b+1"}, "page": {"2"}}},
+		{"encoded query", "/agent/[agentName]?filter=a%2Bb", "test_agent", "/agent/test_agent", url.Values{"filter": {"a+b"}, "page": {"2"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, r := fixture(t)
+			c.UseSignatureV4 = true
+			r.Product, r.ApiName, r.PathPattern = "Example", "GetAgentStatus", tc.pattern
+			r.PathParams["agentName"] = tc.agent
+			r.QueryParams["page"] = "2"
+			c.SetTransport(roundTrip(func(h *http.Request) (*http.Response, error) {
+				require.Equal(t, tc.wantPath, h.URL.EscapedPath())
+				require.Equal(t, tc.wantQuery, h.URL.Query())
+				headers := map[string]*string{"host": dara.String(h.Host)}
+				for k, values := range h.Header {
+					headers[strings.ToLower(k)] = dara.String(strings.Join(values, ","))
+				}
+				query := map[string]*string{}
+				for key, values := range h.URL.Query() {
+					query[key] = dara.String(values[0])
+				}
+				gateway, err := popgateway.NewClient()
+				require.NoError(t, err)
+				timestamp, err := time.Parse(time.RFC3339, dara.StringValue(headers["x-acs-date"]))
+				require.NoError(t, err)
+				date := dara.String(timestamp.Format("20060102"))
+				product, region := dara.String(r.Product), dara.String(c.Region)
+				key := gateway.GetSigningkey(gateway.Sha256, dara.String(c.AccessKeySecret), product, region, date)
+				want, err := gateway.GetAuthorization(dara.String(h.URL.EscapedPath()), dara.String(h.Method), query, headers,
+					gateway.Sha256, headers["x-acs-content-sha256"], dara.String(c.AccessKeyID), key, product, region, date)
+				require.NoError(t, err)
+				require.Equal(t, dara.StringValue(want), h.Header.Get("Authorization"))
+				return reply(200, "{}"), nil
+			}))
+			_, err := c.Send(r)
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestInvalidV4ROATargetFailsBeforeSending(t *testing.T) {
+	for _, tc := range []struct{ route, message string }{
+		{"/agent/%zz", "invalid request path"},
+		{"/agent/test?filter=%zz", "invalid request query"},
+		{"/agent/test?page=1", "conflicting values"},
+	} {
+		t.Run(tc.route, func(t *testing.T) {
+			c, r := fixture(t)
+			c.UseSignatureV4 = true
+			r.PathPattern = tc.route
+			r.QueryParams["page"] = "2"
+			c.SetTransport(roundTrip(func(*http.Request) (*http.Response, error) {
+				t.Fatal("invalid request reached the transport")
+				return nil, nil
+			}))
+			_, err := c.Send(r)
+			require.ErrorContains(t, err, tc.message)
+			require.ErrorContains(t, c.Preview(r), tc.message)
+			require.Equal(t, tc.route, r.PathPattern)
+			require.Equal(t, map[string]string{"page": "2"}, r.QueryParams)
+		})
+	}
+}
+
+func TestV4WireRequest(t *testing.T) {
+	for _, product := range []string{"Ecs", "DAS"} {
+		t.Run(product, func(t *testing.T) {
+			c, r := fixture(t)
+			c.UseSignatureV4 = true
+			r.Product = product
+			r.Method = "POST"
+			r.Headers["Host"] = "signed.example"
+			r.QueryParams["Filter"] = `{"Size":9007199254740993}`
+			body := "Filter.1=a%2Bb"
+			if product == "Ecs" {
+				r.FormParams["Filter.1"] = "a+b"
+			} else {
+				r.PathPattern = "/resource"
+				body = "{ \"Size\":9007199254740993 }"
+				r.Content = []byte(body)
+				r.Headers["Content-Type"] = "application/json"
+			}
+			c.SetTransport(roundTrip(func(h *http.Request) (*http.Response, error) {
+				require.Contains(t, h.Header.Get("Authorization"), "/cn-hangzhou/"+product+"/aliyun_v4_request")
+				require.Equal(t, "signed.example", h.Host)
+				require.Equal(t, r.Domain, h.URL.Host)
+				require.False(t, h.URL.Query().Has("Signature"))
+				require.Equal(t, r.QueryParams["Filter"], h.URL.Query().Get("Filter"))
+				payload, err := io.ReadAll(h.Body)
+				require.NoError(t, err)
+				require.Equal(t, body, string(payload))
+				require.Equal(t, fmt.Sprintf("%x", sha256.Sum256(payload)), h.Header["x-acs-content-sha256"][0])
+				require.Equal(t, []string{"fixture-token"}, h.Header["x-acs-security-token"])
+				return reply(200, "{}"), nil
+			}))
+			_, err := c.Send(r)
+			require.NoError(t, err)
+		})
+	}
 }
 func reply(status int, body string) *http.Response {
 	return &http.Response{StatusCode: status, Header: http.Header{"X-Fixture": {"one", "two"}}, Body: io.NopCloser(strings.NewReader(body))}
@@ -130,7 +244,7 @@ func TestROARawBodyPathAndSignature(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, r := fixture(t)
 			r.Method = "PUT"
-			r.PathPattern = "/clusters/[name]/tasks"
+			r.PathPattern = "/clusters/[name]/tasks?status"
 			r.PathParams["name"] = "a/中文 x%2F"
 			r.QueryParams = map[string]string{"empty": "", "query": "a +/&"}
 			r.Content = []byte(tc.body)
@@ -140,6 +254,7 @@ func TestROARawBodyPathAndSignature(t *testing.T) {
 			r.Headers["x-acs-region-id"] = "cn-hangzhou"
 			r.FormParams = tc.form
 			c.SetTransport(roundTrip(func(h *http.Request) (*http.Response, error) {
+				require.Equal(t, "status&empty=&query=a+%2B%2F%26", h.URL.RawQuery)
 				require.Equal(t, "/clusters/a/中文 x/", strings.TrimSuffix(h.URL.Path, "/tasks"))
 				body, err := io.ReadAll(h.Body)
 				require.NoError(t, err)
@@ -156,7 +271,7 @@ func TestROARawBodyPathAndSignature(t *testing.T) {
 				require.Equal(t, "fixture-token", h.Header["x-acs-security-token"][0])
 				require.NotContains(t, h.Header, "x-acs-signature-nonce")
 				// Build the old unescaped canonical resource independently of URL.Path.
-				resource := "/clusters/a/中文 x%2F/tasks?empty&query=a +/&"
+				resource := "/clusters/a/中文 x%2F/tasks?status?empty&query=a +/&"
 				xacs := "x-acs-action:DescribeInstances\nx-acs-credentials-provider:" + h.Header["x-acs-credentials-provider"][0] + "\nx-acs-region-id:cn-hangzhou\nx-acs-security-token:fixture-token\nx-acs-signature-method:HMAC-SHA1\nx-acs-signature-version:1.0\nx-acs-version:2014-05-26\n"
 				canonical := "PUT\napplication/json\n" + h.Header["Content-MD5"][0] + "\n" + wantType + "\n" + h.Header.Get("Date") + "\n" + xacs + resource
 				require.Equal(t, "acs fixture-id:"+signature("fixture-secret", canonical), h.Header.Get("Authorization"))

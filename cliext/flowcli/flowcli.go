@@ -2,6 +2,8 @@ package flowcli
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +20,18 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/aimode"
 	cloudendpoint "github.com/aliyun/aliyun-openapi-runtime/endpoint"
 )
+
+// getWithContext builds a suffix-aware GET bound to the caller's context and
+// a finite client timeout, so a stalled registry cannot outlive the check.
+var versionCheckClient = &http.Client{Timeout: 30 * time.Second}
+
+func getWithContext(ctx context.Context, address string) (*http.Response, error) {
+	req, err := cloudendpoint.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	return versionCheckClient.Do(req)
+}
 
 type Context struct {
 	originCtx                 *cli.Context
@@ -37,7 +51,7 @@ type Context struct {
 var (
 	getConfigurePathFunc = func() string { return config.GetConfigPath() }
 	execCommandFunc      = exec.Command
-	httpGetFunc          = cloudendpoint.HTTPGet
+	httpGetFunc          = getWithContext
 	timeNowFunc          = time.Now
 	runtimeGOOSFunc      = func() string { return runtime.GOOS }
 	runtimeGOARCHFunc    = func() string { return runtime.GOARCH }
@@ -212,13 +226,96 @@ func (c *Context) EnsurePrefixAndPackage() error {
 		return nil
 	}
 
-	if os.Getenv("ALIBABA_CLOUD_FLOW_CLI_NO_UPDATE_CHECK") == "1" {
-		return nil
+	return nil
+}
+
+// publishedVersion resolves the version an explicit update would install:
+// the version pin when set, otherwise the OSS version.txt channel, otherwise
+// the npm registry's latest tag. It mirrors npmInstall's source order, so the
+// check never reports a version the install would not use.
+func (c *Context) publishedVersion(ctx context.Context) (string, error) {
+	if v := strings.TrimSpace(os.Getenv("ALIBABA_CLOUD_FLOW_CLI_VERSION")); v != "" {
+		return v, nil
 	}
-	if c.NeedCheckVersion() {
-		// upgrade is best-effort: failure must not block existing install
-		_ = c.npmInstall(true)
-		_ = c.UpdateCheckCacheTime()
+	if v, err := c.fetchOSSVersion(ctx); err == nil && v != "" {
+		return v, nil
+	}
+	return c.fetchNpmVersion(ctx)
+}
+
+// fetchNpmVersion reads the latest published version from the same npm
+// registry npmInstall would use.
+func (c *Context) fetchNpmVersion(ctx context.Context) (string, error) {
+	registry := strings.TrimRight(c.effectiveRegistry(), "/")
+	url := registry + "/" + strings.ReplaceAll(npmPackageName, "/", "%2F") + "/latest"
+	resp, err := httpGetFunc(ctx, url)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("npm registry HTTP %d for %s", resp.StatusCode, npmPackageName)
+	}
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&pkg); err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(pkg.Version)
+	if v == "" {
+		return "", fmt.Errorf("npm registry returned no version for %s", npmPackageName)
+	}
+	return v, nil
+}
+
+// localVersion reads the installed npm package version.
+func (c *Context) localVersion() string {
+	pkgJSON := filepath.Join(c.prefixPath, "lib", "node_modules", filepath.FromSlash(npmPackageName), "package.json")
+	if c.osType == "windows" {
+		pkgJSON = filepath.Join(c.prefixPath, "node_modules", filepath.FromSlash(npmPackageName), "package.json")
+	}
+	data, err := os.ReadFile(pkgJSON)
+	if err != nil {
+		return ""
+	}
+	var pkg struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(data, &pkg); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(pkg.Version)
+}
+
+// Upgrade installs the latest flow-cli npm package. It backs
+// `aliyun extension update --name flow-cli`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	if err := c.InitBasicInfo(); err != nil {
+		return err
+	}
+	if c.usingExecPathOverride() {
+		return fmt.Errorf("flow-cli is managed externally via ALIBABA_CLOUD_FLOW_CLI_EXEC_PATH; unset it to let `aliyun extension update` manage the package")
+	}
+	if err := c.EnsureNodeAvailable(); err != nil {
+		return err
+	}
+	if err := c.EnsureNpmAvailable(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(c.prefixPath, 0o755); err != nil {
+		return fmt.Errorf("failed to create prefix %s: %v", c.prefixPath, err)
+	}
+	if err := c.npmInstall(false); err != nil {
+		return err
+	}
+	c.installed = fileExists(c.execFilePath)
+	_ = c.UpdateCheckCacheTime()
+	if v := c.localVersion(); v != "" {
+		fmt.Fprintf(ctx.Stdout(), "flow-cli updated to %s.\n", v)
+	} else {
+		fmt.Fprintln(ctx.Stdout(), "flow-cli updated.")
 	}
 	return nil
 }
@@ -231,7 +328,7 @@ func (c *Context) npmInstall(upgrade bool) error {
 	target := npmPackageName
 	if v := strings.TrimSpace(os.Getenv("ALIBABA_CLOUD_FLOW_CLI_VERSION")); v != "" {
 		target = npmPackageName + "@" + v
-	} else if v, err := c.fetchOSSVersion(); err == nil && v != "" {
+	} else if v, err := c.fetchOSSVersion(context.Background()); err == nil && v != "" {
 		c.versionRemote = v
 		target = npmPackageName + "@" + v
 	}
@@ -273,9 +370,9 @@ func (c *Context) effectiveRegistry() string {
 	return defaultRegistry
 }
 
-func (c *Context) fetchOSSVersion() (string, error) {
+func (c *Context) fetchOSSVersion(ctx context.Context) (string, error) {
 	base := strings.TrimRight(c.effectiveBaseURL(), "/")
-	resp, err := httpGetFunc(cloudendpoint.WithSuffix(base + "/version.txt"))
+	resp, err := httpGetFunc(ctx, cloudendpoint.WithSuffix(base+"/version.txt"))
 	if err != nil {
 		return "", err
 	}

@@ -95,13 +95,20 @@ func (e *InvalidProductError) AgentSuggestions() []string {
 
 // return when use unknown api
 type InvalidApiError struct {
-	Name             string
-	product          *meta.Product
+	Name    string
+	product *meta.Product
+	// Version is set only when the caller pinned a non-default API version.
+	// It names that version in the message and keeps the suggestions scoped to
+	// the pinned version's candidates. Empty keeps the product-default behavior.
+	Version          string
 	ImportanceScores map[string]float64
 }
 
 func (e *InvalidApiError) Error() string {
 	product := e.product.GetLowerCode()
+	if e.Version != "" {
+		return fmt.Sprintf("%q is not a valid api for product %q version %q.", e.Name, product, e.Version)
+	}
 	if command := apiRecoveryCommand(e.Name, product, e.product.ApiNames); command != "" {
 		return fmt.Sprintf("%q is not a valid api. Search matching APIs with `%s`.", e.Name, command)
 	}
@@ -109,6 +116,9 @@ func (e *InvalidApiError) Error() string {
 }
 
 func (e *InvalidApiError) AgentMessage() string {
+	if e.Version != "" {
+		return fmt.Sprintf("%q is not a valid api for product %q version %q.", e.Name, e.product.GetLowerCode(), e.Version)
+	}
 	return fmt.Sprintf("%q is not a valid api.", e.Name)
 }
 
@@ -116,12 +126,14 @@ func (*InvalidApiError) AIRecoveryEligible()    {}
 func (*InvalidApiError) LocalErrorCode() string { return "INVALID_COMMAND" }
 
 func (e *InvalidApiError) GetSuggestions() []string {
-	if ranked, active := rankedAPISuggestions(e.Name, e.product.ApiNames, e.ImportanceScores, false,
-		apiRecoveryCommand(e.Name, e.product.GetLowerCode(), e.product.ApiNames)); active {
+	// The overflow hint is a command the user is meant to run, so a pinned
+	// version has to travel with it; otherwise it points at the default
+	// version's API list.
+	recovery := apiRecoveryCommandForVersion(e.Name, e.product.GetLowerCode(), e.Version, e.product.ApiNames)
+	if ranked, active := rankedAPISuggestions(e.Name, e.product.ApiNames, e.ImportanceScores, false, recovery); active {
 		return ranked
 	}
-	return humanAPISuggestions(e.Name, e.product.ApiNames,
-		apiRecoveryCommand(e.Name, e.product.GetLowerCode(), e.product.ApiNames))
+	return humanAPISuggestions(e.Name, e.product.ApiNames, recovery)
 }
 
 func (e *InvalidApiError) AgentSuggestions() []string {
@@ -454,23 +466,37 @@ func humanAPISuggestions(input string, candidates []string, recoveryCommand stri
 }
 
 func apiRecoveryCommand(input, product string, candidates []string) string {
+	return apiRecoveryCommandForVersion(input, product, "", candidates)
+}
+
+// apiRecoveryCommandForVersion builds the search hint for the candidates of one
+// API version. A non-empty version is appended so the hint stays scoped to the
+// pinned version; an unsafe version yields no hint rather than a misleading one.
+func apiRecoveryCommandForVersion(input, product, version string, candidates []string) string {
 	style := commandStyle(input)
 	keyword := apiRecoverySearchKeyword(input, candidates, style)
 	if keyword == "" || !safeCommandToken(keyword) {
 		return ""
 	}
-	if style == "kebab" {
-		return baselineSearchHelpCommand(keyword, product)
+	versionSuffix := ""
+	if version != "" {
+		if !safeCommandToken(version) {
+			return ""
+		}
+		versionSuffix = " --version " + version
 	}
-	return apiSearchHelpCommand(keyword, product)
+	if style == "kebab" {
+		return baselineSearchHelpCommand(keyword, product, versionSuffix)
+	}
+	return apiSearchHelpCommand(keyword, product, versionSuffix)
 }
 
 // apiSearchHelpCommand builds the PascalCase-style search hint. --help-search
 // returns a compact filtered list, so it costs far fewer tokens than dumping
 // the full product help when a prefix matches many APIs.
-func apiSearchHelpCommand(input, product string) string {
+func apiSearchHelpCommand(input, product, versionSuffix string) string {
 	if safeCommandToken(input) {
-		return fmt.Sprintf("aliyun %s --help-search %s", product, input)
+		return fmt.Sprintf("aliyun %s%s --help-search %s", product, versionSuffix, input)
 	}
 	return fmt.Sprintf("aliyun help %s", product)
 }
@@ -478,8 +504,8 @@ func apiSearchHelpCommand(input, product string) string {
 // baselineSearchHelpCommand builds the kebab-style search hint. Products that
 // also have legacy PascalCase help render it by default, so baseline kebab
 // help must be requested through the env var prefix.
-func baselineSearchHelpCommand(input, product string) string {
-	prefix := baselineProductHelpEnv + "=true aliyun " + strings.ToLower(product)
+func baselineSearchHelpCommand(input, product, versionSuffix string) string {
+	prefix := baselineProductHelpEnv + "=true aliyun " + strings.ToLower(product) + versionSuffix
 	if safeCommandToken(input) {
 		return prefix + " --help-search " + input
 	}

@@ -28,6 +28,16 @@ func diagnosisStripFlags() map[string]bool {
 	return binmgr.BaseStripFlags()
 }
 
+// Upgrade installs the latest cr-diagnosis binary. It backs
+// `aliyun extension update --name acrutil`.
+func Upgrade(ctx *cli.Context) error {
+	m := binmgr.New(diagnosisConfig, ctx)
+	if err := m.InitializeAndValidatePlatform(); err != nil {
+		return err
+	}
+	return m.Upgrade()
+}
+
 // NewDiagnosisCommand creates the `acrutil diagnosis` subcommand.
 func NewDiagnosisCommand() *cli.Command {
 	return &cli.Command{

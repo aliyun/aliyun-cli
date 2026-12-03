@@ -30,6 +30,9 @@ func NewMseutilCommand() *cli.Command {
 					// Subprocess already wrote its own output to stdout/stderr.
 					// Propagate the exit code directly instead of returning an
 					// error (which would print an ANSI "ERROR: ..." line).
+					// Surface any cached update notice before the direct exit; the
+					// subprocess already wrote its own output.
+					ctx.RenderUpdateNoticesTextOnly(ctx.Stderr())
 					cli.Exit(exitErr.Code)
 					return nil
 				}

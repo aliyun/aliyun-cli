@@ -143,6 +143,10 @@ func (a *BasicInvoker) productCode() string {
 	return a.product.Code
 }
 
+func (a *BasicInvoker) usesSignatureV4() bool {
+	return a.profile != nil && a.profile.SignatureVersion == config.SignatureVersionV4 && !strings.EqualFold(a.productCode(), "fnf")
+}
+
 func aiModeSuffixForContext(ctx *cli.Context) string {
 	configDir := config.GetConfigDir(ctx)
 	aiCfg, err := aimode.Load(configDir)
@@ -257,6 +261,7 @@ func (a *BasicInvoker) Init(ctx *cli.Context, product *meta.Product) error {
 	if err != nil {
 		return fmt.Errorf("init client failed: %w", err)
 	}
+	a.client.UseSignatureV4 = a.usesSignatureV4()
 	if vendorEnv, ok := os.LookupEnv("ALIBABA_CLOUD_VENDOR"); ok {
 		a.client.AppendUserAgent("vendor", util.SanitizeUserAgent(vendorEnv))
 	}

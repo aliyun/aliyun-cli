@@ -5,9 +5,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/gzip"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,9 +64,11 @@ const (
 	minPythonVersion = "3.10"
 	// 嵌入式 Python 版本（python-build-standalone）
 	embeddedPythonVersion = "3.12"
-	// 下载基础 URL
-	downloadBaseURL = "https://aliyun-cli-pub.oss-cn-hangzhou.aliyuncs.com/cli-ext/computenest-cli/downloads"
 )
+
+// downloadBaseURL is a variable so tests can point version lookups at a
+// stalled local endpoint.
+var downloadBaseURL = "https://aliyun-cli-pub.oss-cn-hangzhou.aliyuncs.com/cli-ext/computenest-cli/downloads"
 
 var VersionCheckTTL = 86400 // 1 day, in seconds
 
@@ -468,20 +473,212 @@ func (c *Context) EnsureVenvAndPackage() error {
 		}
 		c.installed = true
 		_ = c.UpdateCheckCacheTime()
-	} else {
-		// Check if upgrade is needed (once per day)
-		if c.NeedCheckVersion() {
-			// Upgrade silently in background-like fashion
-			_ = c.pipInstall(true)
-			_ = c.UpdateCheckCacheTime()
-		}
 	}
 	return nil
 }
 
-// pipInstall runs pip install (or upgrade) for the package.
-// Strategy: try OSS first (faster, no PyPI publish needed), if fails, fallback to PyPI.
+// publishedVersion resolves the version an explicit update would install: the
+// OSS pinning channel when available, otherwise the PyPI release pipInstall
+// would fall back to. When a private pip index is configured that source
+// cannot be resolved reliably, so the latest version cannot be confirmed
+// instead of reporting the public one.
+func (c *Context) publishedVersion(ctx context.Context) (string, error) {
+	if v, err := fetchOSSVersion(ctx); err == nil {
+		return v, nil
+	}
+	return fetchPyPIVersion(ctx, pypiPackageName)
+}
+
+// versionCheckClient bounds every version lookup; the caller's context still
+// cancels it earlier, which is what the shared background check relies on.
+var versionCheckClient = &http.Client{Timeout: 30 * time.Second}
+
+func getWithContext(ctx context.Context, address string) (*http.Response, error) {
+	req, err := cloudendpoint.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return nil, err
+	}
+	return versionCheckClient.Do(req)
+}
+
+func fetchOSSVersion(ctx context.Context) (string, error) {
+	versionURL := fmt.Sprintf("%s/version.txt", downloadBaseURL)
+	resp, err := getWithContext(ctx, versionURL)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("version.txt HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(string(data))
+	if v == "" {
+		return "", fmt.Errorf("version.txt is empty")
+	}
+	return v, nil
+}
+
+func fetchPyPIVersion(ctx context.Context, name string) (string, error) {
+	if index := pipIndexURL(); index != "" && !strings.Contains(index, "pypi.org") {
+		return "", fmt.Errorf("cannot confirm latest version: pip index %s is configured, so the installed source cannot be resolved reliably", redactIndexURL(index))
+	}
+	resp, err := getWithContext(ctx, "https://pypi.org/pypi/"+name+"/json")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("PyPI HTTP %d for %s", resp.StatusCode, name)
+	}
+	var doc struct {
+		Info struct {
+			Version string `json:"version"`
+		} `json:"info"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&doc); err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(doc.Info.Version)
+	if v == "" {
+		return "", fmt.Errorf("PyPI returned no version for %s", name)
+	}
+	return v, nil
+}
+
+// redactIndexURL keeps only the scheme, host and path of a configured index:
+// error messages reach the report cache and the CLI output, so credentials,
+// query tokens and fragments must never be embedded.
+func redactIndexURL(index string) string {
+	u, err := url.Parse(index)
+	if err != nil || u.Host == "" {
+		return "<configured pip index>"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
+}
+
+// pipIndexURL resolves the package index pip install would use: PIP_INDEX_URL,
+// then pip's own configuration files.
+func pipIndexURL() string {
+	if v := strings.TrimSpace(os.Getenv("PIP_INDEX_URL")); v != "" {
+		return v
+	}
+	var files []string
+	if f := strings.TrimSpace(os.Getenv("PIP_CONFIG_FILE")); f != "" {
+		// PIP_CONFIG_FILE replaces every other configuration file.
+		return indexURLFromPipConf(f)
+	} else if home, err := os.UserHomeDir(); err == nil {
+		files = append(files,
+			filepath.Join(home, ".config", "pip", "pip.conf"),
+			filepath.Join(home, ".pip", "pip.conf"),
+		)
+	}
+	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+		files = append(files, filepath.Join(appData, "pip", "pip.ini"))
+	}
+	files = append(files, "/etc/pip.conf")
+	for _, f := range files {
+		if v := indexURLFromPipConf(f); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func indexURLFromPipConf(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	section := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			section = strings.ToLower(strings.Trim(line, "[]"))
+			continue
+		}
+		if section != "global" {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(key), "index-url") {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// localVersion reads the installed computenest-cli version from its dist-info
+// directory.
+func (c *Context) localVersion() string {
+	pattern := filepath.Join(c.venvPath, "lib", "python3*", "site-packages", pipPackageNameUnderscore+"-*.dist-info")
+	if c.osType == "windows" {
+		pattern = filepath.Join(c.venvPath, "Lib", "site-packages", pipPackageNameUnderscore+"-*.dist-info")
+	}
+	matches, err := filepath.Glob(pattern)
+	if err != nil || len(matches) == 0 {
+		return ""
+	}
+	name := filepath.Base(matches[0])
+	name = strings.TrimSuffix(name, ".dist-info")
+	return strings.TrimPrefix(name, pipPackageNameUnderscore+"-")
+}
+
+// Upgrade installs the latest computenest-cli wheel. It backs
+// `aliyun extension update --name computenest-cli`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	if err := c.InitBasicInfo(); err != nil {
+		return err
+	}
+	if err := c.EnsurePythonAvailable(); err != nil {
+		return err
+	}
+	if !fileExists(c.venvPythonPath) {
+		fmt.Fprint(ctx.Stderr(), "Setting up computenest-cli environment...\n")
+		cmd := execCommandFunc(c.pythonPath, "-m", "venv", c.venvPath)
+		cmd.Stdout = ctx.Stderr()
+		cmd.Stderr = ctx.Stderr()
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("failed to create venv at %s: %v", c.venvPath, err)
+		}
+	}
+	if err := c.pipInstallStrict(true); err != nil {
+		return err
+	}
+	c.installed = true
+	_ = c.UpdateCheckCacheTime()
+	if v := c.localVersion(); v != "" {
+		fmt.Fprintf(ctx.Stdout(), "computenest-cli updated to %s.\n", v)
+	} else {
+		fmt.Fprintln(ctx.Stdout(), "computenest-cli updated.")
+	}
+	return nil
+}
+
+// pipInstall keeps the historical semantics: a failed upgrade is
+// best-effort and never blocks the caller.
 func (c *Context) pipInstall(upgrade bool) error {
+	err := c.pipInstallStrict(upgrade)
+	if err != nil && upgrade {
+		return nil
+	}
+	return err
+}
+
+// pipInstallStrict runs pip install (or upgrade) for the package and reports
+// failures to the caller.
+// Strategy: try OSS first (faster, no PyPI publish needed), if fails, fallback to PyPI.
+func (c *Context) pipInstallStrict(upgrade bool) error {
 	// Step 1: Try OSS
 	var ossErrMsg string
 	whlPath, err := c.downloadWhlFromOSS()
@@ -519,10 +716,6 @@ func (c *Context) pipInstall(upgrade bool) error {
 		return nil // PyPI succeeded
 	}
 
-	if upgrade {
-		// Upgrade failure is not fatal
-		return nil
-	}
 	// Surface the real underlying pip errors instead of masking them with a generic
 	// "unavailable" message, so users can pinpoint the root cause such as a '--user'
 	// install forbidden inside a virtualenv. (#1409)

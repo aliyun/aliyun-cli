@@ -47,6 +47,32 @@ func TestPanickingUpdateProviderPreservesOriginalFailure(t *testing.T) {
 	require.NotContains(t, stderr.String(), "unavailable cache")
 }
 
+func TestRenderUpdateNoticesTextOnlySkipsAgentMode(t *testing.T) {
+	var nilContext *Context
+	require.NotPanics(t, func() { nilContext.RenderUpdateNoticesTextOnly(io.Discard) })
+	ctx := NewCommandContext(io.Discard, io.Discard)
+	require.NotPanics(t, func() { ctx.RenderUpdateNoticesTextOnly(nil) })
+
+	ctx.SetUpdateNoticeProvider(func() ([]UpdateNotice, func(bool)) {
+		t.Fatal("agent mode must not consume the cached notice provider")
+		return nil, nil
+	})
+	ctx.SetAgentName("qoder")
+	var buf bytes.Buffer
+	ctx.RenderUpdateNoticesTextOnly(&buf)
+	require.Empty(t, buf.String(), "agent mode must keep the connected stream untouched")
+
+	ctx.SetAgentName("")
+	var calls int
+	ctx.SetUpdateNoticeProvider(func() ([]UpdateNotice, func(bool)) {
+		calls++
+		return []UpdateNotice{{Severity: "update", Message: "upgrade cliext"}}, func(bool) {}
+	})
+	ctx.RenderUpdateNoticesTextOnly(&buf)
+	require.Equal(t, 1, calls)
+	require.Contains(t, buf.String(), "upgrade cliext")
+}
+
 type updateNoticeFailWriter struct{}
 
 func (updateNoticeFailWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
@@ -80,4 +106,30 @@ func TestUpdateNoticeCompletionTracksRenderingSuccess(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRenderUpdateNoticesSkipsMissingContextOrWriter(t *testing.T) {
+	var nilContext *Context
+	require.NotPanics(t, func() { nilContext.RenderUpdateNotices(io.Discard) })
+	ctx := NewCommandContext(io.Discard, io.Discard)
+	ctx.AddCompatibilityNotice(UpdateNotice{Component: "example", Latest: "3.6.0", Severity: "compatibility"})
+	require.NotPanics(t, func() { ctx.RenderUpdateNotices(nil) })
+	notices, complete := ctx.takeUpdateNotices()
+	require.Len(t, notices, 1, "a nil writer must not consume pending notices")
+	complete(false)
+}
+
+func TestRenderUpdateNoticesLabelsUpdateAndCompatibility(t *testing.T) {
+	language := i18n.GetLanguage()
+	i18n.SetLanguage("en")
+	t.Cleanup(func() { i18n.SetLanguage(language) })
+	var stderr bytes.Buffer
+	ctx := NewCommandContext(io.Discard, &stderr)
+	ctx.AddCompatibilityNotice(UpdateNotice{Severity: "compatibility", Message: "upgrade the CLI first"})
+	ctx.SetUpdateNoticeProvider(func() ([]UpdateNotice, func(bool)) {
+		return []UpdateNotice{{Severity: "update", Message: "run aliyun upgrade"}}, func(bool) {}
+	})
+	ctx.RenderUpdateNotices(&stderr)
+	require.Contains(t, stderr.String(), "[Update available] run aliyun upgrade")
+	require.Contains(t, stderr.String(), "[Compatibility warning] upgrade the CLI first")
 }

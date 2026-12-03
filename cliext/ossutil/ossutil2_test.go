@@ -3,6 +3,7 @@ package ossutil
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -247,7 +248,7 @@ func TestRun_Installed_NoVersionCheckWithinTTL(t *testing.T) {
 	}
 }
 
-func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
+func TestRun_InstalledPathSkipsUpdateCheck(t *testing.T) {
 	origHOME := os.Getenv("HOME")
 	t.Cleanup(func() { _ = os.Setenv("HOME", origHOME) })
 	home := t.TempDir()
@@ -267,7 +268,8 @@ func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
 	origGetLatest := getLatestOssUtilVersionFunc
 	origDownload := downloadAndUnzipFunc
 	origExec := execCommandFunc
-	getLatestOssUtilVersionFunc = func() (string, error) { return "1.0.1", nil }
+	latestCalls := 0
+	getLatestOssUtilVersionFunc = func() (string, error) { latestCalls++; return "1.0.1", nil }
 	installCount := 0
 	downloadAndUnzipFunc = func(url, dest, exe, center string) error { installCount++; return nil }
 	execCommandFunc = func(name string, args ...string) *exec.Cmd {
@@ -279,16 +281,19 @@ func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
 		execCommandFunc = origExec
 	})
 
-	ctx, out, _ := newOriginCtx()
+	ctx, _, errOut := newOriginCtx()
 	c := NewContext(ctx)
 	if err := c.Run([]string{"ossutil", "ls"}); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if installCount == 0 {
-		t.Fatalf("expected install triggered")
+	if installCount != 0 {
+		t.Fatalf("version check must not install without an explicit update, got %d installs", installCount)
 	}
-	if strings.Contains(out.String(), "A new version of ossutil is available") {
-		t.Fatalf("expected update message, got %s", out.String())
+	if latestCalls != 0 {
+		t.Fatalf("installed path must not resolve remote versions, got %d calls", latestCalls)
+	}
+	if strings.Contains(errOut.String(), "aliyun extension update") {
+		t.Fatalf("installed path must not print an update notice, got %q", errOut.String())
 	}
 }
 
@@ -456,9 +461,9 @@ func TestInstallUrlAndInvocation(t *testing.T) {
 }
 
 func TestGetLocalVersion_Success(t *testing.T) {
-	origExec := execCommandFunc
-	execCommandFunc = func(name string, args ...string) *exec.Cmd { return exec.Command("bash", "-c", "echo 5.6.7") }
-	defer func() { execCommandFunc = origExec }()
+	origExec, origExecContext := execCommandFunc, execCommandContextFunc
+	execCommandContextFunc = func(_ context.Context, name string, args ...string) *exec.Cmd { return exec.Command("echo", "5.6.7") }
+	defer func() { execCommandFunc, execCommandContextFunc = origExec, origExecContext }()
 	ctx, _, _ := newOriginCtx()
 	c := NewContext(ctx)
 	c.installed = true

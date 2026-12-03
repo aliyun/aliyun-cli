@@ -255,28 +255,29 @@ func (c *Context) EnsureInstalledAndUpdated() error {
 		return nil
 	}
 
-	if os.Getenv("ALIBABA_CLOUD_ECCTL_NO_UPDATE_CHECK") == "1" {
-		return nil
-	}
-	if !c.NeedCheckVersion() {
-		return nil
-	}
+	return nil
+}
 
-	latestVersion, err := getLatestEcctlVersionFunc()
+// Upgrade installs the latest ecctl release. It backs
+// `aliyun extension update --name ecctl`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	if err := c.InitializeAndValidatePlatform(); err != nil {
+		return err
+	}
+	if c.usingExecPathOverride() {
+		return fmt.Errorf("ecctl is managed externally via ALIBABA_CLOUD_ECCTL_EXEC_PATH; unset it to let `aliyun extension update` manage the binary")
+	}
+	latest, err := getLatestEcctlVersionFunc()
 	if err != nil {
-		return nil
+		return err
 	}
-	c.versionRemote = latestVersion
-
-	if err := c.GetLocalVersion(); err != nil {
-		c.versionLocal = ""
-	}
-	if c.versionLocal != c.versionRemote {
-		if err := c.Install(); err != nil {
-			return nil
-		}
+	c.versionRemote = latest
+	if err := c.Install(); err != nil {
+		return err
 	}
 	_ = c.UpdateCheckCacheTime()
+	fmt.Fprintf(ctx.Stdout(), "ecctl updated to %s.\n", latest)
 	return nil
 }
 

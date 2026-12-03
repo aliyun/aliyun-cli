@@ -224,6 +224,9 @@ func Assemble(ec *ExecContext) (*AssembledRequest, error) {
 	if err := applyReservedOptions(req, ec); err != nil {
 		return nil, err
 	}
+	if err := assemblePath(req, ec); err != nil {
+		return nil, err
+	}
 	return req, nil
 }
 
@@ -257,8 +260,6 @@ func assembleArgs(req *AssembledRequest, api *meta.API, args map[string]any) err
 	var formParts map[string]any // formData body (RPC and ROA; plugin SetReqBodyType parity)
 	var directBody any           // a schema parameter named "body" is the whole JSON body
 	var directBodySet bool
-	var wildcardPath string
-	var wildcardPathSet bool
 
 	for name, val := range args {
 		p := api.FindParameter(name)
@@ -286,10 +287,6 @@ func assembleArgs(req *AssembledRequest, api *meta.API, args map[string]any) err
 				req.PathParams = map[string]string{}
 			}
 			req.PathParams[wire] = scalarString(val)
-			if api.HasWildcardPath && p.IsWildcard {
-				wildcardPath = scalarString(val)
-				wildcardPathSet = true
-			}
 
 		case meta.PosHeader:
 			req.Headers[wire] = scalarString(val)
@@ -331,23 +328,6 @@ func assembleArgs(req *AssembledRequest, api *meta.API, args map[string]any) err
 			}
 			mergeFlat(req.Query, kv)
 		}
-	}
-
-	if wildcardPathSet {
-		req.Pathname = wildcardPath
-	} else if req.Pathname != "" {
-		// Match generated plugins: a RawName in the URL may also be body-bound.
-		var err error
-		req.Pathname, err = substitutePathTemplateArgs(req.Pathname, api, args)
-		if err != nil {
-			return err
-		}
-	}
-	if req.Pathname != "" {
-		// Keep this after placeholder substitution to match generated Go plugins.
-		// encodePath encodes only the pathname and preserves an inline query suffix.
-		// Do not pre-escape individual path parameters while this final encoding is in place: an escaped value such as "a%2Fb" would be encoded again as "a%252Fb".
-		req.Pathname = encodePath(req.Pathname)
 	}
 
 	switch {
@@ -412,9 +392,9 @@ func applyReservedOptions(req *AssembledRequest, ec *ExecContext) error {
 	return nil
 }
 
-// substitutePathTemplateArgs replaces {RawName} and [RawName] placeholders from parsed API arguments, regardless of parameter position.
+// substituteRouteArgs replaces {RawName} and [RawName] placeholders from parsed API arguments, regardless of parameter position.
 // Composite values are rejected because path placeholders must resolve to scalars.
-func substitutePathTemplateArgs(path string, api *meta.API, args map[string]any) (string, error) {
+func substituteRouteArgs(path string, api *meta.API, args map[string]any, escape func(string) string) (string, error) {
 	if path == "" || api == nil || len(args) == 0 {
 		return path, nil
 	}
@@ -439,6 +419,9 @@ func substitutePathTemplateArgs(path string, api *meta.API, args map[string]any)
 				continue
 			}
 			return "", fmt.Errorf("path placeholder %q requires a scalar value, got %T", rawName, value)
+		}
+		if escape != nil {
+			formatted = escape(formatted)
 		}
 		path = strings.ReplaceAll(path, bracePlaceholder, formatted)
 		path = strings.ReplaceAll(path, bracketPlaceholder, formatted)
@@ -560,6 +543,16 @@ type preparedCall struct {
 	runtime *dara.RuntimeOptions
 }
 
+// Built-in fallbacks kept in sync with the camel-case SDK v1 path and the
+// documented CLI defaults. Explicit profile/flag values and API metadata
+// timeouts take precedence. For SSE the connect (dial) and read (response
+// header) timeouts still apply, but no total deadline is installed, so a
+// long-lived stream is never truncated mid-body.
+const (
+	defaultConnectTimeout = 5 * time.Second
+	defaultReadTimeout    = 10 * time.Second
+)
+
 func usesLegacySignature(product string) bool {
 	// FNF endpoints require legacy RPC signing.
 	switch strings.ToLower(product) {
@@ -567,6 +560,14 @@ func usesLegacySignature(product string) bool {
 		return true
 	}
 	return false
+}
+
+func (ec *ExecContext) productCode() string {
+	code := strings.TrimSpace(ec.API.ProductCode)
+	if code == "" && ec.Product != nil {
+		return strings.TrimSpace(ec.Product.Code)
+	}
+	return code
 }
 
 func prepareCall(ec *ExecContext, req *AssembledRequest) (*preparedCall, error) {
@@ -607,12 +608,28 @@ func prepareCall(ec *ExecContext, req *AssembledRequest) (*preparedCall, error) 
 	if ec.ReadTimeout > 0 {
 		conf.ReadTimeout = tea.Int(int(ec.ReadTimeout / time.Millisecond))
 	} else if !ec.API.IsSSE {
+		// API metadata refines the default for normal calls only.
 		if timeout := meta.MetadataReadTimeout(ec.API.TimeoutMS); timeout > 0 {
 			conf.ReadTimeout = tea.Int(int(timeout / time.Millisecond))
+		} else {
+			conf.ReadTimeout = tea.Int(int(defaultReadTimeout / time.Millisecond))
 		}
+	} else {
+		// SSE: metadata must not shorten the response-header wait; the read
+		// timeout only bounds header arrival, never the streamed body.
+		conf.ReadTimeout = tea.Int(int(defaultReadTimeout / time.Millisecond))
 	}
 	if ec.ConnectTimeout > 0 {
 		conf.ConnectTimeout = tea.Int(int(ec.ConnectTimeout / time.Millisecond))
+	} else {
+		conf.ConnectTimeout = tea.Int(int(defaultConnectTimeout / time.Millisecond))
+	}
+	if ec.API.IsSSE && conf.HttpClient == nil {
+		// The v2 SDK default client folds ReadTimeout+ConnectTimeout into one
+		// http.Client.Timeout, truncating long streams. A custom dara.HttpClient
+		// receives the SDK-built transport (dial/response-header settings) and
+		// adds no total deadline. A product-supplied client is kept as is.
+		conf.HttpClient = newStreamHTTPClient()
 	}
 	// Throttling retry owns the call loop when enabled, matching
 	// aliyun-cli-runtime and avoiding multiplied SDK/runtime retries.
@@ -630,10 +647,7 @@ func prepareCall(ec *ExecContext, req *AssembledRequest) (*preparedCall, error) 
 		return nil, fmt.Errorf("runtime: create client: %w", err)
 	}
 	client.DisableSDKError = tea.Bool(true)
-	productCode := strings.TrimSpace(ec.API.ProductCode)
-	if productCode == "" && ec.Product != nil {
-		productCode = strings.TrimSpace(ec.Product.Code)
-	}
+	productCode := ec.productCode()
 	if strings.EqualFold(productCode, "sls") {
 		// SLS gateway implements ACS4 when SignatureVersion=v4; do not swap in POP.
 		client.Spi = &slsgateway.Client{}
@@ -708,6 +722,9 @@ func buildResponse(raw map[string]any) *Response {
 	switch b := raw["body"].(type) {
 	case string:
 		resp.Raw = []byte(b)
+	case *string:
+		// The POP gateway returns a string pointer for BodyType=string.
+		resp.Raw = []byte(tea.StringValue(b))
 	case []byte:
 		resp.Raw = b
 	case nil:

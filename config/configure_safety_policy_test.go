@@ -298,7 +298,113 @@ func TestConfigureSafetyPolicy_Add_InvalidAction(t *testing.T) {
 	ctx.Flags().Get("action").SetValue("nope")
 	err := add.Run(ctx, []string{})
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "action must be deny, confirm, or forbid")
+	assert.Contains(t, err.Error(), "action must be allow, deny, or confirm")
+}
+
+func TestConfigureSafetyPolicy_Add_InvalidActionKeepsPolicyFile(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, safety.SavePolicy(dir, &safety.Policy{
+		Enabled: true,
+		Rules:   []safety.Rule{{Pattern: "ecs:Delete*", Action: safety.ActionDeny}},
+	}))
+	path := safety.GetPolicyFilePath(dir)
+	before, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	ctx, _ := testAiModeContext(t, dir)
+	add := enterSafetyPolicySub(t, ctx, "add")
+	ctx.Flags().Get("pattern").SetAssigned(true)
+	ctx.Flags().Get("pattern").SetValue("ecs:DescribeInstances")
+	ctx.Flags().Get("action").SetAssigned(true)
+	ctx.Flags().Get("action").SetValue("alow")
+	err = add.Run(ctx, []string{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "action must be allow, deny, or confirm")
+
+	after, err := os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+}
+
+func TestConfigureSafetyPolicy_Add_AllowAction(t *testing.T) {
+	dir := t.TempDir()
+	ctx, _ := testAiModeContext(t, dir)
+	add := enterSafetyPolicySub(t, ctx, "add")
+	ctx.Flags().Get("pattern").SetAssigned(true)
+	ctx.Flags().Get("pattern").SetValue("ecs:DescribeInstances")
+	ctx.Flags().Get("action").SetAssigned(true)
+	ctx.Flags().Get("action").SetValue(string(safety.ActionAllow))
+	require.NoError(t, add.Run(ctx, []string{}))
+
+	p, err := safety.LoadPolicy(dir)
+	require.NoError(t, err)
+	require.Equal(t, []safety.Rule{{Pattern: "ecs:DescribeInstances", Action: safety.ActionAllow}}, p.Rules)
+
+	listCtx, listOut := testAiModeContext(t, dir)
+	list := enterSafetyPolicySub(t, listCtx, "list")
+	require.NoError(t, list.Run(listCtx, []string{}))
+	assert.Contains(t, listOut.String(), "ecs:DescribeInstances -> allow")
+
+	showCtx, showOut := testAiModeContext(t, dir)
+	show := enterSafetyPolicySub(t, showCtx, "show")
+	require.NoError(t, show.Run(showCtx, []string{}))
+	var shown safety.Policy
+	require.NoError(t, json.Unmarshal([]byte(strings.TrimSpace(showOut.String())), &shown))
+	require.Len(t, shown.Rules, 1)
+	assert.Equal(t, safety.ActionAllow, shown.Rules[0].Action)
+}
+
+func TestConfigureSafetyPolicy_Add_UpdatesExistingPatternToAllowKeepsPosition(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, safety.SavePolicy(dir, &safety.Policy{
+		Enabled: true,
+		Rules: []safety.Rule{
+			{Pattern: "ecs:Delete*", Action: safety.ActionDeny},
+			{Pattern: "ecs:DescribeInstances", Action: safety.ActionDeny},
+			{Pattern: "cs:DELETE/*", Action: safety.ActionConfirm},
+		},
+	}))
+
+	ctx, _ := testAiModeContext(t, dir)
+	add := enterSafetyPolicySub(t, ctx, "add")
+	ctx.Flags().Get("pattern").SetAssigned(true)
+	ctx.Flags().Get("pattern").SetValue("ecs:DescribeInstances")
+	ctx.Flags().Get("action").SetAssigned(true)
+	ctx.Flags().Get("action").SetValue(string(safety.ActionAllow))
+	require.NoError(t, add.Run(ctx, []string{}))
+
+	p, err := safety.LoadPolicy(dir)
+	require.NoError(t, err)
+	require.Equal(t, []safety.Rule{
+		{Pattern: "ecs:Delete*", Action: safety.ActionDeny},
+		{Pattern: "ecs:DescribeInstances", Action: safety.ActionAllow},
+		{Pattern: "cs:DELETE/*", Action: safety.ActionConfirm},
+	}, p.Rules)
+
+	checked := p.Check(safety.CommandInfo{Product: "ecs", ApiOrMethod: "DescribeInstances"})
+	assert.True(t, checked.Matched)
+	assert.Equal(t, safety.ActionAllow, checked.Action)
+}
+
+func TestConfigureSafetyPolicy_HelpMentionsAllow(t *testing.T) {
+	originalLanguage := i18n.GetLanguage()
+	t.Cleanup(func() { i18n.SetLanguage(originalLanguage) })
+
+	for _, tc := range []struct{ lang, wantFlag string }{
+		{"en", "rule action: allow, deny, or confirm"},
+		{"zh", "规则动作: allow、deny 或 confirm"},
+	} {
+		t.Run(tc.lang, func(t *testing.T) {
+			i18n.SetLanguage(tc.lang)
+			root := NewConfigureSafetyPolicyCommand()
+			add := root.GetSubCommand("add")
+			require.NotNil(t, add)
+			assert.Contains(t, add.Usage, "<allow|deny|confirm>")
+			flag := root.Flags().Get("action")
+			require.NotNil(t, flag)
+			assert.Equal(t, tc.wantFlag, flag.Short.GetMessage())
+		})
+	}
 }
 
 func TestConfigureSafetyPolicy_Remove_MissingPattern(t *testing.T) {

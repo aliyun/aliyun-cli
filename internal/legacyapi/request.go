@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/aliyun/aliyun-openapi-runtime/requesttarget"
 )
 
 // Request is the CLI preparation model. Values remain strings, including
@@ -41,6 +43,35 @@ func (r *Request) GetStyle() string {
 	}
 	return "RPC"
 }
+
+// SplitPathQuery returns a prepared request without modifying the route or
+// query map retained by the caller for pagination and request previews.
+func (r *Request) SplitPathQuery() (*Request, error) {
+	path, suffix, ok := strings.Cut(r.PathPattern, "?")
+	if !ok {
+		return r, nil
+	}
+	for _, key := range sortedKeys(r.PathParams) {
+		suffix = strings.Replace(suffix, "["+key+"]", url.QueryEscape(r.PathParams[key]), 1)
+	}
+	query, err := requesttarget.MergeQuery(suffix, r.QueryParams)
+	if err != nil {
+		return r, err
+	}
+	prepared := *r
+	prepared.PathPattern, prepared.QueryParams = path, query
+	return &prepared, nil
+}
+
+func (r *Request) escapedPath() (string, error) {
+	raw := r.path()
+	path, err := url.PathUnescape(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid request path: %w", err)
+	}
+	return (&url.URL{Path: path, RawPath: raw}).EscapedPath(), nil
+}
+
 func (r *Request) path() string {
 	path := r.PathPattern
 	if path == "" {

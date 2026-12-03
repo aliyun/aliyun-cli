@@ -40,7 +40,6 @@ func sendSSE(ec *ExecContext, req *AssembledRequest, yield func(SSEEvent)) error
 	if err != nil {
 		return err
 	}
-
 	LogRequest(req)
 	events := make(chan *openapiClient.SSEResponse, 1)
 	errs := make(chan error, 1)

@@ -155,7 +155,10 @@ func (s *dirSource) LoadAPI(code, version, name string) (*meta.API, error) {
 		return nil, err
 	}
 	if api.ProductCode == "" {
-		api.ProductCode = plugin.code
+		api.ProductCode = plugin.manifest.ProductCode
+		if api.ProductCode == "" {
+			api.ProductCode = plugin.code
+		}
 	}
 	return api, nil
 }

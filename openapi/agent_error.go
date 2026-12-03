@@ -180,8 +180,14 @@ func normalizeAgentErrorWithSearch(err error, args []string, validate RecoverySe
 
 	var legacyInvalidArgument *InvalidArgumentError
 	if errors.As(err, &legacyInvalidArgument) {
-		return invalidArgumentAgentError(err, legacyInvalidArgument.Error(), legacyInvalidArgument.Flag,
+		result := invalidArgumentAgentError(err, legacyInvalidArgument.Error(), legacyInvalidArgument.Flag,
 			legacyInvalidArgument.Parameter, legacyInvalidArgument.FieldPath, context, validate)
+		if _, parseFailed := legacyInvalidArgument.Err.(detachedValueParseError); parseFailed {
+			if agent, ok := result.(*cli.AgentError); ok {
+				return agent.WithExitCode(1)
+			}
+		}
+		return result
 	}
 
 	var invalidHelpOptions *cli.HelpOptionError
@@ -383,10 +389,11 @@ func normalizeServerAgentError(err error, context recoveryContext) error {
 			requestID = messageRequestID
 		}
 		facts := serverErrorFacts{
-			code:       tea.StringValue(teaErr.Code),
-			message:    message,
-			requestID:  requestID,
-			statusCode: tea.IntValue(teaErr.StatusCode),
+			code:               tea.StringValue(teaErr.Code),
+			message:            message,
+			requestID:          requestID,
+			statusCode:         tea.IntValue(teaErr.StatusCode),
+			accessDeniedDetail: teaErr.AccessDeniedDetail,
 		}
 		if facts.code == "" && facts.message == "" {
 			return nil
@@ -396,10 +403,11 @@ func normalizeServerAgentError(err error, context recoveryContext) error {
 	var serverErr *legacyapi.ServerError
 	if errors.As(err, &serverErr) {
 		facts := serverErrorFacts{
-			code:       serverErr.ErrorCode(),
-			message:    serverErr.Message(),
-			requestID:  serverErr.RequestId(),
-			statusCode: serverErr.HttpStatus(),
+			code:               serverErr.ErrorCode(),
+			message:            serverErr.Message(),
+			requestID:          serverErr.RequestId(),
+			statusCode:         serverErr.HttpStatus(),
+			accessDeniedDetail: serverErr.AccessDeniedDetail(),
 		}
 		if facts.code == "" && facts.message == "" {
 			return nil
@@ -452,10 +460,11 @@ func cleanTeaServerMessage(message string) (string, string) {
 }
 
 type serverErrorFacts struct {
-	code       string
-	message    string
-	requestID  string
-	statusCode int
+	code               string
+	message            string
+	requestID          string
+	statusCode         int
+	accessDeniedDetail map[string]interface{}
 }
 
 // serverAgentError renders a remote server error with its facts as structured
@@ -488,11 +497,12 @@ func serverAgentError(cause error, facts serverErrorFacts, context recoveryConte
 	}
 
 	agentErr := cli.NewAgentError(cli.AgentErrorEnvelope{
-		Message:    nonEmptyMessage(message, cause),
-		ErrorCode:  facts.code,
-		StatusCode: facts.statusCode,
-		RequestId:  facts.requestID,
-		Recovery:   recovery,
+		Message:            nonEmptyMessage(message, cause),
+		ErrorCode:          facts.code,
+		StatusCode:         facts.statusCode,
+		RequestId:          facts.requestID,
+		AccessDeniedDetail: facts.accessDeniedDetail,
+		Recovery:           recovery,
 	}, cause)
 	if agentErr == nil {
 		return cause

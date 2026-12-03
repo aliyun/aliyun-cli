@@ -3,6 +3,7 @@ package iact3
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -44,17 +45,12 @@ var (
 	getLatestIact3VersionFunc = GetLatestIact3Version
 	downloadAndExtractFunc    = DownloadAndExtract
 	execCommandFunc           = exec.Command
+	execCommandContextFunc    = exec.CommandContext
 	httpGetFunc               = downloadHTTPGet
 	runtimeGOOSFunc           = func() string { return runtime.GOOS }
 	runtimeGOARCHFunc         = func() string { return runtime.GOARCH }
 	timeNowFunc               = func() time.Time { return time.Now() }
 )
-
-// versionCheckTTL bounds how often we ask upstream for the latest version
-// when emitting the "new version available" hint. Set to 24h to stay light
-// (≤1 HTTP GET per user per day) while still surfacing new releases within
-// a reasonable window.
-const versionCheckTTL = 24 * time.Hour
 
 // versionCacheFileName lives next to the cached iact3 binary in the aliyun
 // configure dir (~/.aliyun by default).
@@ -136,7 +132,6 @@ func (c *Context) Run(args []string) error {
 		return fmt.Errorf("failed to execute %s %v: %v", c.execFilePath, newArgs, err)
 	}
 
-	c.maybeShowUpgradeHint()
 	return nil
 }
 
@@ -393,17 +388,36 @@ func isASCIIAlpha(b byte) bool {
 }
 
 func (c *Context) GetLocalVersion() error {
+	return c.GetLocalVersionContext(context.Background())
+}
+
+// GetLocalVersionContext runs the version query under ctx so a canceled
+// update check kills the probe instead of leaving it running.
+func (c *Context) GetLocalVersionContext(ctx context.Context) error {
 	if !c.installed {
 		c.versionLocal = ""
 		return fmt.Errorf("iact3 not installed")
 	}
-	cmd := execCommandFunc(c.execFilePath, "--version")
+	cmd := execCommandContextFunc(ctx, c.execFilePath, "--version")
 	output, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("failed to execute %s --version: %v", c.execFilePath, err)
 	}
 	c.versionLocal = strings.TrimSpace(string(output))
 	return nil
+}
+
+// Upgrade updates iact3 to the latest release. It backs
+// `aliyun extension update --name iact3` and reuses the `aliyun iact3 upgrade`
+// implementation.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	c.InitBasicInfo()
+	c.CheckOsTypeAndArch()
+	if !c.osSupport {
+		return fmt.Errorf("your os type %s and arch %s is not supported now", c.osType, c.osArch)
+	}
+	return c.SelfUpgrade()
 }
 
 func (c *Context) SelfUpgrade() error {
@@ -507,8 +521,7 @@ func (c *Context) versionCachePath() string {
 
 // writeVersionCache persists what we currently know about the local +
 // remote iact3 versions, with "now" as the last-check timestamp. Errors
-// are swallowed: a missing/unwritable cache only means the next run pays
-// the bootstrap cost again.
+// are swallowed: the cache only feeds the background update checker.
 func (c *Context) writeVersionCache(installed, remote string) {
 	cache := iact3VersionCache{
 		InstalledVersion: installed,
@@ -520,82 +533,6 @@ func (c *Context) writeVersionCache(installed, remote string) {
 		return
 	}
 	_ = os.WriteFile(c.versionCachePath(), data, 0600)
-}
-
-func (c *Context) readVersionCache() (iact3VersionCache, bool) {
-	var cache iact3VersionCache
-	data, err := os.ReadFile(c.versionCachePath())
-	if err != nil {
-		return cache, false
-	}
-	if err := json.Unmarshal(data, &cache); err != nil {
-		return cache, false
-	}
-	return cache, true
-}
-
-// maybeShowUpgradeHint emits a single-line "new version available" hint
-// to stderr after the iact3 subprocess returns. The whole path is
-// best-effort: any error (cache I/O, network, parsing) silently aborts
-// the hint — we never want this mechanism to surface noise or alter
-// command exit behavior.
-//
-// Behavior:
-//   - No cache yet but binary is installed → bootstrap: query local
-//     version via the binary itself + fetch remote once; write the cache
-//     so subsequent runs are cheap.
-//   - Cache present, fresh (<TTL) → use cached remote, no network.
-//   - Cache present, stale → refresh remote (single GET, soft-fail) and
-//     update the cache timestamp.
-//   - InstalledVersion != LastKnownRemote → print the hint.
-func (c *Context) maybeShowUpgradeHint() {
-	if !c.installed {
-		return
-	}
-
-	cache, ok := c.readVersionCache()
-	if !ok {
-		c.bootstrapVersionCache()
-		return
-	}
-
-	now := timeNowFunc().Unix()
-	if now-cache.LastRemoteCheck > int64(versionCheckTTL.Seconds()) {
-		if remote, err := getLatestIact3VersionFunc(); err == nil && remote != "" {
-			cache.LastKnownRemote = remote
-			cache.LastRemoteCheck = now
-			if data, err := json.Marshal(cache); err == nil {
-				_ = os.WriteFile(c.versionCachePath(), data, 0600)
-			}
-		}
-	}
-
-	c.printUpgradeHint(cache.InstalledVersion, cache.LastKnownRemote)
-}
-
-// bootstrapVersionCache covers the "installed by an older aliyun-cli that
-// didn't track versions" case: we have a binary but no cache record.
-// Determine its version, fetch the remote, write a fresh cache entry,
-// and emit a hint if they differ.
-func (c *Context) bootstrapVersionCache() {
-	if err := c.GetLocalVersion(); err != nil || c.versionLocal == "" {
-		return
-	}
-	remote, err := getLatestIact3VersionFunc()
-	if err != nil || remote == "" {
-		return
-	}
-	c.writeVersionCache(c.versionLocal, remote)
-	c.printUpgradeHint(c.versionLocal, remote)
-}
-
-func (c *Context) printUpgradeHint(installed, remote string) {
-	if remote == "" || installed == "" || remote == installed {
-		return
-	}
-	fmt.Fprintf(c.originCtx.Stderr(),
-		"\nNote: a newer iact3 version %s is available (you have %s). Run `aliyun iact3 upgrade` to update.\n",
-		remote, installed)
 }
 
 // RemoveFlagsForMainCli strips all flags registered by the parent CLI

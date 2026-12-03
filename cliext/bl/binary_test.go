@@ -345,50 +345,47 @@ func TestBinaryManifestValidation(t *testing.T) {
 	}
 }
 
-func TestBinaryInstalledUpgradeIgnoresRemovedVersionControl(t *testing.T) {
+func TestBinaryInstalledPathSkipsUpdateCheck(t *testing.T) {
 	for _, value := range []string{"2.5.0", "../../invalid"} {
 		t.Run(value, func(t *testing.T) {
-			c, _ := binaryContext(t)
+			c, stderr := binaryContext(t)
 			installOld(t, c, "2.6.2")
 			t.Setenv("ALIBABA_CLOUD_BL_VERSION", value)
 			a, payload := assetFixture(t, "2.7.1", binaryPlatform(t, c))
 			var paths []string
 			releaseServer(t, c, a, payload, &paths)
-			if err := c.EnsureBinary(); err != nil {
-				t.Fatal(err)
+			for range 2 {
+				if err := c.EnsureBinary(); err != nil {
+					t.Fatal(err)
+				}
 			}
 			data, err := os.ReadFile(c.execFilePath)
-			if err != nil || string(data) != "standalone-2.7.1" {
-				t.Fatalf("manifest upgrade = %q, %v", data, err)
-			}
-			if !reflect.DeepEqual(paths, []string{"/manifest.json", "/v2.7.1/" + a.File}) {
-				t.Fatalf("manifest upgrade was overridden: %v", paths)
-			}
-			paths = nil
-			if err := c.EnsureBinary(); err != nil {
-				t.Fatal(err)
+			if err != nil || string(data) != "old executable" {
+				t.Fatalf("installed binary must not change: %q, %v", data, err)
 			}
 			if len(paths) != 0 {
-				t.Fatalf("repeated update check %v", paths)
+				t.Fatalf("installed path must not fetch releases, got %v", paths)
+			}
+			if stderr.String() != "" {
+				t.Fatalf("installed path must stay silent, got %q", stderr.String())
 			}
 		})
 	}
 }
 
-func TestBinaryUpdatePolicy(t *testing.T) {
+func TestBinaryInstalledPathNeverChecksOrReplaces(t *testing.T) {
 	for _, tc := range []struct {
-		name, current, latest  string
-		disable, fresh, update bool
+		name, current, latest string
+		disable, fresh        bool
 	}{
-		{name: "latest upgrade", current: "2.6.2", latest: "2.7.1", update: true},
+		{name: "update available", current: "2.6.2", latest: "2.7.1"},
 		{name: "same", current: "2.7.1", latest: "2.7.1"},
 		{name: "no downgrade", current: "2.8.0", latest: "2.7.1"},
-		{name: "numeric comparison", current: "2.9.0", latest: "2.10.0", update: true},
 		{name: "disabled", current: "2.6.2", latest: "2.7.1", disable: true},
 		{name: "fresh", current: "2.6.2", latest: "2.7.1", fresh: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c, _ := binaryContext(t)
+			c, stderr := binaryContext(t)
 			installOld(t, c, tc.current)
 			a, payload := assetFixture(t, tc.latest, binaryPlatform(t, c))
 			var paths []string
@@ -403,45 +400,30 @@ func TestBinaryUpdatePolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			data, _ := os.ReadFile(c.execFilePath)
-			want := "old executable"
-			if tc.update {
-				want = "standalone-" + tc.latest
-			}
-			if string(data) != want {
-				t.Fatalf("binary=%q, want=%q", data, want)
-			}
-			if (tc.fresh || tc.disable) && len(paths) != 0 {
-				t.Fatalf("unneeded requests %v", paths)
-			}
-			paths = nil
-			if err := c.EnsureBinary(); err != nil {
-				t.Fatal(err)
+			if string(data) != "old executable" {
+				t.Fatalf("check must not replace the installed binary: %q", string(data))
 			}
 			if len(paths) != 0 {
-				t.Fatalf("repeated update check %v", paths)
+				t.Fatalf("installed path must not fetch releases, got %v", paths)
+			}
+			if stderr.String() != "" {
+				t.Fatalf("installed path must stay silent, got %q", stderr.String())
 			}
 		})
 	}
 }
 
-func TestBinaryUpdateFailureContinuesInstalled(t *testing.T) {
-	for _, bad := range []string{"http", "checksum", "version", "download"} {
+func TestBinaryInstalledPathIgnoresBrokenReleaseSource(t *testing.T) {
+	for _, bad := range []string{"http", "version"} {
 		t.Run(bad, func(t *testing.T) {
 			c, stderr := binaryContext(t)
 			installOld(t, c, "2.6.2")
 			a, payload := assetFixture(t, "2.7.1", binaryPlatform(t, c))
-			if bad == "checksum" {
-				payload = []byte("corrupt")
-			}
 			if bad == "version" {
 				c.command = func(string, ...string) *exec.Cmd { return helperCommand(4) }
 			}
-			if bad == "http" || bad == "download" {
+			if bad == "http" {
 				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					if bad == "download" && r.URL.Path == "/manifest.json" {
-						_ = json.NewEncoder(w).Encode(map[string]any{"name": "bailian-cli", "channel": "latest", "version": a.Version, "assets": map[string]releaseAsset{binaryPlatform(t, c): a}})
-						return
-					}
 					http.Error(w, "offline", 503)
 				}))
 				defer s.Close()
@@ -450,27 +432,14 @@ func TestBinaryUpdateFailureContinuesInstalled(t *testing.T) {
 				releaseServer(t, c, a, payload, nil)
 			}
 			if err := c.EnsureBinary(); err != nil {
-				t.Fatalf("update blocked command: %v", err)
+				t.Fatalf("installed path must not fail on a broken release source: %v", err)
 			}
-			if !strings.Contains(stderr.String(), "Warning") {
-				t.Fatalf("missing warning: %s", stderr.String())
+			if stderr.String() != "" {
+				t.Fatalf("installed path must stay silent, got %q", stderr.String())
 			}
 			data, _ := os.ReadFile(c.execFilePath)
 			if string(data) != "old executable" {
 				t.Fatal("old binary damaged")
-			}
-			c.command = func(string, ...string) *exec.Cmd { t.Fatal("failed checks must be throttled"); return nil }
-			if err := c.EnsureBinary(); err != nil {
-				t.Fatal(err)
-			}
-			if bad != "version" {
-				c.installed = false
-				if err := os.Remove(c.execFilePath); err != nil {
-					t.Fatal(err)
-				}
-				if err := c.EnsureBinary(); err == nil {
-					t.Fatal("first install must return failure")
-				}
 			}
 		})
 	}
@@ -688,8 +657,8 @@ func TestBinaryChildUpdateNotDowngradedAfterTTL(t *testing.T) {
 	if err := c.EnsureBinary(); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(paths, []string{"/manifest.json"}) {
-		t.Fatalf("downgrade download: %v", paths)
+	if len(paths) != 0 {
+		t.Fatalf("installed path must not fetch releases: %v", paths)
 	}
 }
 
@@ -766,8 +735,8 @@ func TestBinaryTimeoutAndProductionMetadataBounds(t *testing.T) {
 	})
 }
 
-func TestBinaryDisabledCheckMustBeExactOne(t *testing.T) {
-	for _, value := range []string{"TRUE", "true", "0", "yes"} {
+func TestBinaryInstalledPathIgnoresNoUpdateEnvValue(t *testing.T) {
+	for _, value := range []string{"TRUE", "true", "0", "yes", "1"} {
 		t.Run(value, func(t *testing.T) {
 			c, _ := binaryContext(t)
 			installOld(t, c, "2.6.2")
@@ -778,8 +747,8 @@ func TestBinaryDisabledCheckMustBeExactOne(t *testing.T) {
 			if err := c.EnsureBinary(); err != nil {
 				t.Fatal(err)
 			}
-			if len(paths) != 2 {
-				t.Fatalf("non-1 value disabled check: %v", paths)
+			if len(paths) != 0 {
+				t.Fatalf("installed path must not fetch releases, got %v", paths)
 			}
 		})
 	}
@@ -882,25 +851,22 @@ func TestBinaryManagedPathsChangedBeforeLock(t *testing.T) {
 		t.Run(component, func(t *testing.T) {
 			c, _ := binaryContext(t)
 			installOld(t, c, "2.6.2")
-			// Mutate between validations deterministically rather than relying on race timing.
-			c.environ = func() []string {
-				if err := os.Remove(c.execFilePath); err != nil {
+			c.installed = false
+			if err := os.Remove(c.execFilePath); err != nil {
+				t.Fatal(err)
+			}
+			if component == "prefix" {
+				if err := os.Remove(filepath.Join(c.prefixPath, "bin")); err != nil {
 					t.Fatal(err)
 				}
-				if component == "prefix" {
-					if err := os.Remove(filepath.Dir(c.execFilePath)); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.Remove(c.prefixPath); err != nil {
-						t.Fatal(err)
-					}
-					if err := os.WriteFile(c.prefixPath, []byte("not a directory"), 0600); err != nil {
-						t.Fatal(err)
-					}
-				} else if err := os.Mkdir(c.execFilePath, 0755); err != nil {
+				if err := os.Remove(c.prefixPath); err != nil {
 					t.Fatal(err)
 				}
-				return nil
+				if err := os.WriteFile(c.prefixPath, []byte("not a directory"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Mkdir(c.execFilePath, 0755); err != nil {
+				t.Fatal(err)
 			}
 			c.httpClient.Transport = binaryRoundTripper(func(*http.Request) (*http.Response, error) {
 				t.Fatal("download attempted after managed path changed")
@@ -956,5 +922,25 @@ func TestBinaryWindowsRenameFailureWithoutRegularDestination(t *testing.T) {
 				t.Fatalf("replacement error = %v, calls=%d", err, calls)
 			}
 		})
+	}
+}
+
+func TestEnsureBinaryReturnsWhenBinaryAppearsBeforeInstall(t *testing.T) {
+	c, stderr := binaryContext(t)
+	if err := os.MkdirAll(filepath.Dir(c.execFilePath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(c.execFilePath, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	c.installed = false
+	if err := c.EnsureBinary(); err != nil {
+		t.Fatal(err)
+	}
+	if stderr.Len() != 0 {
+		t.Fatalf("a successful ensure must add no output: %q", stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(c.prefixPath, ".install-lock")); !os.IsNotExist(err) {
+		t.Fatal("install lock must be released")
 	}
 }

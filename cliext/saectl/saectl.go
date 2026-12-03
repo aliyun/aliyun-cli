@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,12 +12,14 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
 	"github.com/alibabacloud-go/tea/tea"
 	"github.com/aliyun/aliyun-cli/v3/cli"
+	"github.com/aliyun/aliyun-cli/v3/cliext/extension"
 	"github.com/aliyun/aliyun-cli/v3/config"
 	"github.com/aliyun/aliyun-cli/v3/openapi"
 	"github.com/aliyun/aliyun-cli/v3/util"
@@ -48,6 +51,7 @@ var (
 	getLatestSaeCtlVersionFunc = GetLatestSaeCtlVersion
 	downloadAndExtractFunc     = DownloadAndExtract
 	execCommandFunc            = exec.Command
+	execCommandContextFunc     = exec.CommandContext
 	httpGetFunc                = cloudendpoint.HTTPGet
 	timeNowFunc                = time.Now
 	runtimeGOOSFunc            = func() string { return runtime.GOOS }
@@ -84,29 +88,6 @@ func (c *Context) Run(args []string) error {
 		err = c.UpdateCheckCacheTime()
 		if err != nil {
 			return err
-		}
-	} else {
-		needCheckVersion := c.NeedCheckVersion()
-		if needCheckVersion {
-			latestVersionRemote, err := getLatestSaeCtlVersionFunc()
-			if err != nil {
-				return err
-			}
-			c.versionRemote = latestVersionRemote
-			err = c.GetLocalVersion()
-			if err != nil {
-				return err
-			}
-			if c.versionLocal != c.versionRemote {
-				err := c.Install()
-				if err != nil {
-					return err
-				}
-			}
-			err = c.UpdateCheckCacheTime()
-			if err != nil {
-				return err
-			}
 		}
 	}
 
@@ -168,6 +149,28 @@ func (c *Context) CheckOsTypeAndArch() {
 	} else {
 		c.osSupport = false
 	}
+}
+
+// Upgrade installs the latest saectl release. It backs
+// `aliyun extension update --name saectl`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	c.InitBasicInfo()
+	c.CheckOsTypeAndArch()
+	if !c.osSupport {
+		return fmt.Errorf("your os type %s and arch %s is not supported now", c.osType, c.osArch)
+	}
+	latest, err := getLatestSaeCtlVersionFunc()
+	if err != nil {
+		return err
+	}
+	c.versionRemote = latest
+	if err := c.Install(); err != nil {
+		return err
+	}
+	_ = c.UpdateCheckCacheTime()
+	fmt.Fprintf(ctx.Stdout(), "saectl updated to %s.\n", latest)
+	return nil
 }
 
 func (c *Context) InitBasicInfo() {
@@ -550,17 +553,46 @@ func isASCIIAlpha(b byte) bool {
 }
 
 func (c *Context) GetLocalVersion() error {
+	return c.GetLocalVersionContext(context.Background())
+}
+
+// GetLocalVersionContext runs the version query under ctx so a canceled
+// update check kills the probe instead of leaving it running.
+func (c *Context) GetLocalVersionContext(ctx context.Context) error {
 	if !c.installed {
 		c.versionLocal = ""
 		return fmt.Errorf("saectl not installed")
 	}
-	cmd := execCommandFunc(c.execFilePath, "version")
+	cmd := execCommandContextFunc(ctx, c.execFilePath, "version")
 	output, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("failed to execute %s %s: %v", c.execFilePath, "version", err)
 	}
-	c.versionLocal = strings.TrimSpace(string(output))
+	version, err := parseSaeCtlVersion(string(output))
+	if err != nil {
+		c.versionLocal = ""
+		return err
+	}
+	c.versionLocal = version
 	return nil
+}
+
+// saeCtlVersionPattern matches a semantic-version token in the tool output.
+// `saectl version` prints a prefixed line such as "kubectl-sae version: v0.1.10",
+// which the shared SemVer comparison cannot parse as a whole.
+var saeCtlVersionPattern = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*`)
+
+// parseSaeCtlVersion extracts the bare version from `saectl version` output so
+// it can be compared as SemVer. It accepts both the prefixed line and a bare
+// version; anything unparseable is an error so the caller reports "cannot
+// confirm version" instead of falsely claiming the install is up to date.
+func parseSaeCtlVersion(output string) (string, error) {
+	if v := saeCtlVersionPattern.FindString(output); v != "" {
+		if _, ok := extension.SemverCompare(v, v); ok {
+			return v, nil
+		}
+	}
+	return "", fmt.Errorf("failed to parse a semantic version from saectl output %q", strings.TrimSpace(output))
 }
 
 func (c *Context) UpdateCheckCacheTime() error {

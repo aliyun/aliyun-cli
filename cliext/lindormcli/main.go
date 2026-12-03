@@ -34,6 +34,9 @@ func NewLindormCliCommand() *cli.Command {
 					// The subprocess already wrote its own output to
 					// the connected stdout/stderr. Propagate the exit
 					// code directly instead of returning an error.
+					// Surface any cached update notice before the direct exit; the
+					// subprocess already wrote its own output.
+					ctx.RenderUpdateNoticesTextOnly(ctx.Stderr())
 					cli.Exit(exitErr.Code)
 				}
 				return err

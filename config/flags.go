@@ -726,10 +726,10 @@ func NewCliSignVersionFlag() *cli.Flag {
 		AssignedMode: cli.AssignedDefault,
 		Persistent:   true,
 		Short: i18n.T(
-			"OpenAPI signature version for kebab-case commands: only v4; set empty to clear and use default (also persists via `aliyun configure set`)",
-			"短横线命令的 OpenAPI 签名版本：当前仅支持 v4；设为空值可清空并恢复默认签名（`aliyun configure set` 可写入 Profile）"),
+			"Use OpenAPI signature v4. Set empty to restore the default.",
+			"使用 OpenAPI 签名 v4。设为空值可恢复默认签名。"),
 		Long: i18n.T(
-			"Select the OpenAPI signature version for kebab-case commands. Currently only `v4` is supported. Set an empty value (`--cli-sign-version ''`, `aliyun configure set --cli-sign-version ''`, or `ALIBABA_CLOUD_SIGNATURE_VERSION=`) to clear a previously configured value and fall back to the default signing path. Any other value is rejected.",
-			"选择短横线命令的 OpenAPI 签名版本。当前仅支持 `v4`。设置空值（`--cli-sign-version ''`、`aliyun configure set --cli-sign-version ''`，或 `ALIBABA_CLOUD_SIGNATURE_VERSION=`）可清空已配置的值并恢复默认签名。其他值会报错不支持。"),
+			"Enable OpenAPI signature V4. Save it to a profile with `aliyun configure set --cli-sign-version v4`. Pass `--cli-sign-version ''` to restore the default.",
+			"启用 OpenAPI 签名 V4。使用 `aliyun configure set --cli-sign-version v4` 可写入 Profile，传入 `--cli-sign-version ''` 可恢复默认签名。"),
 	}
 }

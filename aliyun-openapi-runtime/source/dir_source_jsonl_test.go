@@ -23,7 +23,7 @@ func TestDirSourceLoadsJSONLPluginByManifestProductCode(t *testing.T) {
   "name":"aliyun-cli-ecs",
   "version":"1.2.3",
   "type":"meta",
-  "productCode":"ecs",
+  "productCode":"Ecs",
   "command":"ecs",
   "productName":{"en":"Elastic Compute Service","zh":"云服务器 ECS"},
   "apiVersions":{"default":"2014-05-26","supported":["2014-05-26"]},
@@ -91,7 +91,7 @@ func TestDirSourceLoadsJSONLPluginByManifestProductCode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if api.ProductCode != "ecs" || api.Name != "DescribeInstances" {
+	if api.ProductCode != "Ecs" || api.Name != "DescribeInstances" {
 		t.Fatalf("LoadAPI() = %#v", api)
 	}
 	if api.ReqBodyType != "formData" || api.ContentType != "application/x-www-form-urlencoded" {

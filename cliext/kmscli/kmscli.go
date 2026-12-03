@@ -177,26 +177,26 @@ func (c *Context) EnsureInstalledAndUpdated() error {
 		return nil
 	}
 
-	if !c.NeedCheckVersion() {
-		return nil
-	}
+	return nil
+}
 
-	latestVersion, err := getLatestKmscliVersionFunc()
+// Upgrade installs the latest kmscli release. It backs
+// `aliyun extension update --name kmscli`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	if err := c.InitializeAndValidatePlatform(); err != nil {
+		return err
+	}
+	latest, err := getLatestKmscliVersionFunc()
 	if err != nil {
-		return nil
+		return err
 	}
-	c.versionRemote = latestVersion
-
-	if err := c.GetLocalVersion(); err != nil {
-		return nil
+	c.versionRemote = latest
+	if err := c.Install(); err != nil {
+		return err
 	}
-	if c.versionLocal != c.versionRemote {
-		if err := c.Install(); err != nil {
-			return nil
-		}
-	}
-
 	_ = c.UpdateCheckCacheTime()
+	fmt.Fprintf(ctx.Stdout(), "kmscli updated to %s.\n", latest)
 	return nil
 }
 

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/aliyun/aliyun-cli/v3/i18n"
@@ -119,6 +120,28 @@ func (ctx *Context) recordParsedFlag(name string, index, tailLength int, registe
 	ctx.parsedFlags = append(ctx.parsedFlags, parsedFlagName{
 		name: name, index: len(ctx.invocationArgs) - tailLength + index, registered: registered,
 	})
+}
+
+var negativeValuePrefix = regexp.MustCompile(`^-[0-9]`)
+
+// Only consider separate values following dynamic long flags actually seen by
+// the parser. Registered flags and their aliases keep their own value grammar.
+func (ctx *Context) detachedNegativeValue() (string, string) {
+	for i, f := range ctx.parsedFlags {
+		if f.registered || !strings.HasPrefix(f.name, "--") || f.index < 0 || f.index+1 >= len(ctx.invocationArgs) ||
+			ctx.invocationArgs[f.index] != f.name { // excludes --name=value and --name:value
+			continue
+		}
+		value := ctx.invocationArgs[f.index+1]
+		if !negativeValuePrefix.MatchString(value) {
+			continue
+		}
+		if i+1 < len(ctx.parsedFlags) && ctx.parsedFlags[i+1].index == f.index+1 && ctx.parsedFlags[i+1].registered {
+			continue // a declared shorthand is a flag, not a detached value
+		}
+		return f.name, value
+	}
+	return "", ""
 }
 
 // InvocationArgs returns a defensive copy of the root invocation argv.

@@ -16,6 +16,10 @@ import (
 const (
 	PluginTypeGo   = "go"
 	PluginTypeMeta = "meta"
+	// PluginTypeExternal identifies an extension that is not installed or
+	// updated by the plugin manager but still appears in the unified update
+	// report.
+	PluginTypeExternal = "external"
 
 	// PluginPlatformAny identifies a platform-independent package artifact.
 	PluginPlatformAny = "any"

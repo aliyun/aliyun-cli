@@ -45,7 +45,7 @@ type Rule struct {
 	// Matching is case-insensitive and * matches any sequence. By design,
 	// patterns match command spelling, not the resolved API identity: aliases,
 	// PascalCase and kebab-case are not expanded into equivalent commands.
-	// Examples (the rule's Action determines whether to deny or confirm):
+	// Examples (the rule's Action determines whether to allow, deny, or confirm):
 	//   "ecs:DeleteInstance" - matches DeleteInstance, not delete-instance
 	//   "ecs:delete-instance" - matches the kebab-case spelling separately
 	//   "*:Delete*" - matches command names starting with Delete across products

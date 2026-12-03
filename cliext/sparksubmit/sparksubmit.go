@@ -173,21 +173,31 @@ func (c *Context) ensureInstalledAndUpdated() error {
 		return c.downloadAndInstall(latest)
 	}
 
-	if !c.cacheStale() {
-		return nil
+	return nil
+}
+
+// Upgrade installs the latest EMR Serverless spark-submit tool package. It
+// backs `aliyun extension update --name spark-submit`.
+func Upgrade(ctx *cli.Context) error {
+	if runtime.GOOS == "windows" {
+		return fmt.Errorf("spark-submit is not supported on Windows; use Linux or macOS")
+	}
+	c := NewContext(ctx)
+	c.initBasicInfo()
+	if strings.TrimSpace(os.Getenv(EnvExecPath)) != "" {
+		return fmt.Errorf("spark-submit is managed externally via %s; unset it to let `aliyun extension update` manage the tool package", EnvExecPath)
 	}
 	latest, err := getLatestVersionFunc(c.effectiveBaseURL())
 	if err != nil {
-		fmt.Fprintf(c.originCtx.Stderr(), "spark-submit: update check failed: %v\n", err)
-		_ = c.touchCache()
-		return nil
-	}
-	_ = c.touchCache()
-	if latest == c.readLocalVersion() {
-		return nil
+		return err
 	}
 	c.versionRemote = latest
-	return c.downloadAndInstall(latest)
+	if err := c.downloadAndInstall(latest); err != nil {
+		return err
+	}
+	_ = c.touchCache()
+	fmt.Fprintf(ctx.Stdout(), "spark-submit updated to %s.\n", latest)
+	return nil
 }
 
 func (c *Context) downloadAndInstall(version string) error {

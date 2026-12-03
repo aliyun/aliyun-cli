@@ -44,8 +44,8 @@ jobs:
       env:
         CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
 
-    - name: Smoking Test
-      run: go run ./main
+    - name: CLI smoke test
+      run: bash tools/smoke.sh
 
     - run: |
         make build

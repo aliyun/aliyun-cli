@@ -52,6 +52,12 @@ func staticAKCredential(t *testing.T) credentialsv2.Credential {
 // assert that the request actually left the client AND that response
 // decoding preserves int64 precision via UseNumber.
 func TestSendAgainstMockServer(t *testing.T) {
+	t.Run("default", func(t *testing.T) { testSendAgainstMockServer(t, "") })
+	t.Run("V4", func(t *testing.T) { testSendAgainstMockServer(t, SignatureVersionV4) })
+}
+
+func testSendAgainstMockServer(t *testing.T, signatureVersion string) {
+	t.Helper()
 	var gotQuery url.Values
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -71,17 +77,18 @@ func TestSendAgainstMockServer(t *testing.T) {
 		Method:      "POST",
 		Style:       meta.StyleRPC,
 		Protocol:    "HTTP", // talk plain HTTP to httptest
-		ProductCode: "acc",
+		ProductCode: "Ecs",
 		Parameters: []meta.Parameter{
 			{Name: "region_id", RawName: "RegionId", Type: meta.TypeString, Position: meta.PosQuery},
 		},
 	}
 	ec := &ExecContext{
-		API:        api,
-		Region:     "cn-hangzhou",
-		Endpoint:   host,
-		Credential: staticAKCredential(t),
-		Args:       map[string]any{"RegionId": "cn-hangzhou"},
+		API:              api,
+		Region:           "cn-hangzhou",
+		Endpoint:         host,
+		Credential:       staticAKCredential(t),
+		Args:             map[string]any{"RegionId": "cn-hangzhou"},
+		SignatureVersion: signatureVersion,
 	}
 
 	resp, err := NewExecutor().Execute(ec)
@@ -95,6 +102,9 @@ func TestSendAgainstMockServer(t *testing.T) {
 	// Request actually reached the server, signed, with our param.
 	if gotAuth == "" || !strings.Contains(gotAuth, "ACS") {
 		t.Errorf("expected signed Authorization header, got %q", gotAuth)
+	}
+	if signatureVersion == SignatureVersionV4 && !strings.Contains(gotAuth, "/cn-hangzhou/Ecs/aliyun_v4_request") {
+		t.Errorf("expected V4 credential scope for Ecs, got %q", gotAuth)
 	}
 	if gotQuery.Get("RegionId") != "cn-hangzhou" {
 		t.Errorf("server did not receive RegionId; query=%v", gotQuery)

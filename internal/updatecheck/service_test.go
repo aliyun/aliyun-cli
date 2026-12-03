@@ -95,7 +95,7 @@ func TestCorruptSnapshotCannotProducePartialNotices(t *testing.T) {
 	require.NoError(t, os.WriteFile(s.path(".json"), body, 0600))
 	var out, stderr bytes.Buffer
 	ctx := cli.NewCommandContext(&out, &stderr)
-	Begin(s.ConfigDir, ctx, []string{"version"})
+	Begin(s.ConfigDir, ctx, []string{"version"}, nil)
 	cli.DisableExitCode()
 	t.Cleanup(cli.EnableExitCode)
 	cmd := &cli.Command{Name: "aliyun", Run: func(*cli.Context, []string) error { return errors.New("original failure") }}
@@ -218,8 +218,135 @@ func TestScheduleLeaseAndDisabledBegin(t *testing.T) {
 	require.Equal(t, 1, starts)
 	t.Setenv(updatenotifier.DisableEnv, "true")
 	var out bytes.Buffer
-	Begin(s.ConfigDir, cli.NewCommandContext(&out, &out), []string{"version"})
+	Begin(s.ConfigDir, cli.NewCommandContext(&out, &out), []string{"version"}, nil)
 	require.Empty(t, out.String())
 	require.True(t, Skip([]string{"--profile", "test", "upgrade", "--check"}))
 	require.False(t, Skip([]string{"ecs", "DescribeInstances", "--Name", "plugin"}))
+}
+
+func sharedService(t *testing.T, s *Service) *Service {
+	t.Helper()
+	other, err := New(s.ConfigDir)
+	require.NoError(t, err)
+	other.Now = s.Now
+	return other
+}
+
+func TestReminderReservationBlocksConcurrentProcesses(t *testing.T) {
+	s := testService(t)
+	other := sharedService(t, s)
+	require.NoError(t, os.MkdirAll(s.dir(), 0700))
+	var out bytes.Buffer
+	state := cache{CLI: &upgrade.UpdateResult{Target: "99.0.0"}, CLIValidUntil: s.Now().Add(time.Hour)}
+
+	notices, done := s.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Len(t, notices, 1)
+	concurrent, _ := other.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Empty(t, concurrent, "a concurrent process must not repeat a reserved reminder")
+	done(true)
+
+	afterCommit, doneAfter := other.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Empty(t, afterCommit, "the committed reminder is throttled for 72h")
+	doneAfter(true)
+}
+
+func TestAbandonedReminderReservationExpires(t *testing.T) {
+	s := testService(t)
+	other := sharedService(t, s)
+	require.NoError(t, os.MkdirAll(s.dir(), 0700))
+	var out bytes.Buffer
+	state := cache{CLI: &upgrade.UpdateResult{Target: "99.0.0"}, CLIValidUntil: s.Now().Add(time.Hour)}
+
+	notices, _ := s.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Len(t, notices, 1, "reserved but never rendered, as if the process crashed")
+	suppressed, _ := other.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Empty(t, suppressed)
+
+	advanced := s.Now().Add(reminderReservationTTL + time.Minute)
+	s.Now = func() time.Time { return advanced }
+	other.Now = s.Now
+	retried, done := other.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Len(t, retried, 1, "an abandoned reservation must not suppress the reminder forever")
+	done(true)
+}
+
+func TestUnrenderedReminderReleasesReservation(t *testing.T) {
+	s := testService(t)
+	require.NoError(t, os.MkdirAll(s.dir(), 0700))
+	var out bytes.Buffer
+	state := cache{CLI: &upgrade.UpdateResult{Target: "99.0.0"}, CLIValidUntil: s.Now().Add(time.Hour)}
+
+	notices, done := s.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Len(t, notices, 1)
+	done(false)
+
+	retried, doneRetried := s.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Len(t, retried, 1, "a failed render must release the reservation")
+	doneRetried(true)
+}
+
+func TestReminderCompletionToleratesCorruptState(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		file  string
+		state cache
+	}{
+		{"corrupt-history", ".reminders.json", cache{CLI: &upgrade.UpdateResult{Target: "99.0.0"}}},
+		{"corrupt-pending", ".reminders.pending.json", cache{CLI: &upgrade.UpdateResult{Target: "99.0.0"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testService(t)
+			require.NoError(t, os.MkdirAll(s.dir(), 0700))
+			tc.state.CLIValidUntil = s.Now().Add(time.Hour)
+			var out bytes.Buffer
+			notices, done := s.provider(cli.NewCommandContext(&out, &out), tc.state)()
+			require.Len(t, notices, 1)
+			require.NoError(t, os.WriteFile(s.path(tc.file), []byte("{not json"), 0600))
+			done(true)
+			body, err := os.ReadFile(s.path(tc.file))
+			require.NoError(t, err)
+			require.Equal(t, "{not json", string(body), "a corrupt read must abort the commit")
+			if tc.file != ".reminders.json" {
+				require.NoFileExists(t, s.path(".reminders.json"), "no history may be committed")
+			}
+		})
+	}
+}
+
+func TestReminderPendingNullIsTreatedAsEmpty(t *testing.T) {
+	s := testService(t)
+	require.NoError(t, os.MkdirAll(s.dir(), 0700))
+	require.NoError(t, os.WriteFile(s.path(".reminders.pending.json"), []byte("null"), 0600))
+	var out bytes.Buffer
+	state := cache{CLI: &upgrade.UpdateResult{Target: "99.0.0"}, CLIValidUntil: s.Now().Add(time.Hour)}
+	notices, done := s.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Len(t, notices, 1)
+	// Another process may have rewritten the reservation file as JSON null.
+	require.NoError(t, os.WriteFile(s.path(".reminders.pending.json"), []byte("null"), 0600))
+	done(true)
+	require.FileExists(t, s.path(".reminders.json"))
+}
+
+// A process whose reservation expired must not release the reservation a newer
+// process took over: the token identifies the owner.
+func TestLateReminderCallbackKeepsNewOwnerReservation(t *testing.T) {
+	s := testService(t)
+	other := sharedService(t, s)
+	require.NoError(t, os.MkdirAll(s.dir(), 0700))
+	var out bytes.Buffer
+	state := cache{CLI: &upgrade.UpdateResult{Target: "99.0.0"}, CLIValidUntil: s.Now().Add(time.Hour)}
+
+	_, late := s.provider(cli.NewCommandContext(&out, &out), state)()
+
+	advanced := s.Now().Add(reminderReservationTTL + time.Minute)
+	s.Now = func() time.Time { return advanced }
+	other.Now = s.Now
+	notices, done := other.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Len(t, notices, 1, "the expired reservation can be taken over")
+
+	// The first process finishes late and must not delete the new reservation.
+	late(false)
+	blocked, _ := s.provider(cli.NewCommandContext(&out, &out), state)()
+	require.Empty(t, blocked, "a stale callback must not release the new owner's reservation")
+	done(true)
 }

@@ -194,26 +194,26 @@ func (c *Context) EnsureInstalledAndUpdated() error {
 		return nil
 	}
 
-	if !c.NeedCheckVersion() {
-		return nil
-	}
+	return nil
+}
 
-	latestVersion, err := getLatestLindormCliVersionFunc()
+// Upgrade installs the latest lindorm CLI release. It backs
+// `aliyun extension update --name lindorm`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	if err := c.InitializeAndValidatePlatform(); err != nil {
+		return err
+	}
+	latest, err := getLatestLindormCliVersionFunc()
 	if err != nil {
-		return nil
+		return err
 	}
-	c.versionRemote = latestVersion
-
-	if err := c.GetLocalVersion(); err != nil {
-		return nil
+	c.versionRemote = latest
+	if err := c.Install(); err != nil {
+		return err
 	}
-	if c.versionLocal != c.versionRemote {
-		if err := c.Install(); err != nil {
-			return nil
-		}
-	}
-
 	_ = c.UpdateCheckCacheTime()
+	fmt.Fprintf(ctx.Stdout(), "lindorm updated to %s.\n", latest)
 	return nil
 }
 

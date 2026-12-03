@@ -43,9 +43,10 @@ func TestUpdateWorkerNetworkDoesNotBlockForegroundPluginCommand(t *testing.T) {
 	}))
 	t.Cleanup(proxy.Close)
 	extra := []string{updatenotifier.DisableEnv + "=0", "HTTPS_PROXY=" + proxy.URL, "HTTP_PROXY=" + proxy.URL, "NO_PROXY="}
-	scope, err := json.Marshal([]string{root, "https://aliyuncli.alicdn.com/plugins-v2", "cn", ""})
+	// The worker handshake uses the shared per-config-directory cache key.
+	cacheKey, err := json.Marshal([]string{""})
 	require.NoError(t, err)
-	sum := sha256.Sum256(scope)
+	sum := sha256.Sum256(cacheKey)
 	workerDone, foregroundDone := make(chan struct{}), make(chan struct{})
 	worker := make(chan telemetryPermissionResult, 1)
 	foreground := make(chan telemetryPermissionResult, 1)

@@ -2,12 +2,17 @@ package lindormcli
 
 import (
 	"bytes"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
+	"github.com/aliyun/aliyun-cli/v3/config"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNewLindormCliCommand(t *testing.T) {
@@ -118,4 +123,33 @@ func TestLindormCliCommandRunInstalledSkipNetwork(t *testing.T) {
 		!bytes.Contains([]byte(errStr), []byte("config failed")) {
 		t.Errorf("unexpected error: %v", err)
 	}
+}
+
+func TestNewLindormCliCommandSuppressesExitError(t *testing.T) {
+	home := setupTestHome(t)
+	prepareConfig(t, home, "en")
+	execPath := filepath.Join(config.GetConfigPath(), "lindorm-open-api-cli")
+	writeExecutable(t, execPath, "dummy")
+	require.NoError(t, os.WriteFile(filepath.Join(config.GetConfigPath(), ".lindormcli_version_check"),
+		[]byte(fmt.Sprintf("%d", time.Now().Unix())), 0644))
+
+	previousCommand := execCommandFunc
+	t.Cleanup(func() { execCommandFunc = previousCommand })
+	execCommandFunc = func(string, ...string) *exec.Cmd { return exec.Command("bash", "-c", "exit 42") }
+
+	ctx, _, stderr := newOriginCtx()
+	presented := 0
+	ctx.SetUpdateNoticeProvider(func() ([]cli.UpdateNotice, func(bool)) {
+		presented++
+		return []cli.UpdateNotice{{Severity: "update", Message: "update lindorm"}}, func(bool) {}
+	})
+	cli.DisableExitCode()
+	t.Cleanup(cli.EnableExitCode)
+
+	err := NewLindormCliCommand().Run(ctx, []string{"version"})
+	var exitErr *ExitError
+	require.ErrorAs(t, err, &exitErr)
+	require.Equal(t, 42, exitErr.Code)
+	require.Equal(t, 1, presented, "the extension notice must be rendered before the direct exit")
+	require.Contains(t, stderr.String(), "update lindorm")
 }
