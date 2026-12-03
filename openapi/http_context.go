@@ -14,6 +14,7 @@
 package openapi
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,6 @@ import (
 	"io"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -135,9 +135,14 @@ func GetOpenapiClient(cp *config.Profile, ctx *cli.Context, product *meta.Produc
 	client.DisableSDKError = tea.Bool(true)
 	isSls := strings.EqualFold(product.Code, "sls")
 	if isSls {
-		// SLS gateway handles host management and implements ACS4 when
-		// SignatureVersion=v4 (see alibabacloud-gateway-sls); do not swap in POP.
-		client.Spi = &slsgateway.Client{}
+		// SLS gateway handles host management, PutLogs protobuf/compression, and
+		// implements ACS4 when SignatureVersion=v4 (see alibabacloud-gateway-sls);
+		// do not swap in POP.
+		gateway, gerr := slsgateway.NewClient()
+		if gerr != nil {
+			return nil, fmt.Errorf("init sls gateway failed, %s", gerr)
+		}
+		client.Spi = gateway
 		return client, nil
 	}
 	if useV4 {
@@ -416,41 +421,135 @@ func (a *OpenapiContext) ProcessHeaders(ctx *cli.Context) error {
 	return nil
 }
 
-func (a *OpenapiContext) ProcessPutLogsBody(ctx *cli.Context) error {
-	var body []byte
-	if v, ok := BodyFlag(ctx.Flags()).GetValue(); ok {
-		body = []byte(v)
+func decodePutLogsJSONObject(data []byte) (map[string]interface{}, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var obj map[string]interface{}
+	if err := dec.Decode(&obj); err != nil {
+		return nil, fmt.Errorf("parse json failed: %v", err)
+	}
+	if obj == nil {
+		return nil, fmt.Errorf("parse json failed: body must be a JSON object")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, fmt.Errorf("parse json failed: unexpected trailing content")
+	}
+	return obj, nil
+}
+
+func canonicalizeMapKey(m map[string]interface{}, target string, aliases ...string) {
+	if _, ok := m[target]; ok || len(m) == 0 {
+		return
+	}
+	var sortedKeys []string
+	candidates := make([]string, 0, 1+len(aliases))
+	candidates = append(candidates, target)
+	candidates = append(candidates, aliases...)
+	for _, name := range candidates {
+		if v, ok := m[name]; ok {
+			m[target] = v
+			delete(m, name)
+			return
+		}
+		if sortedKeys == nil {
+			sortedKeys = make([]string, 0, len(m))
+			for k := range m {
+				sortedKeys = append(sortedKeys, k)
+			}
+			sort.Strings(sortedKeys)
+		}
+		for _, k := range sortedKeys {
+			if strings.EqualFold(k, name) {
+				m[target] = m[k]
+				delete(m, k)
+				return
+			}
+		}
+	}
+}
+
+func deleteIfNil(m map[string]interface{}, key string) {
+	if v, ok := m[key]; ok && v == nil {
+		delete(m, key)
+	}
+}
+
+func normalizePutLogsKeyValueList(raw any) {
+	items, ok := raw.([]interface{})
+	if !ok {
+		return
+	}
+	for _, item := range items {
+		kv, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		canonicalizeMapKey(kv, "Key")
+		canonicalizeMapKey(kv, "Value")
+	}
+}
+
+// normalizePutLogsBody prepares a PutLogs JSON body for alibabacloud-gateway-sls,
+// which serializes a map[string]interface{} (with json.Number timestamps) to
+// protobuf and handles compression. Legacy CLI input used "Logs" instead of
+// "LogItems", matched field names case-insensitively, and ignored explicit JSON
+// null on optional fields (Topic, Source, LogTags, TimeNs), so normalize those
+// before delegating to the gateway.
+func normalizePutLogsBody(body any) (any, error) {
+	if body == nil {
+		return nil, nil
 	}
 
-	if v, ok := BodyFileFlag(ctx.Flags()).GetValue(); ok && strings.TrimSpace(v) != "" {
-		buf, err := os.ReadFile(v)
+	var logGroup map[string]interface{}
+	switch v := body.(type) {
+	case []byte:
+		var err error
+		logGroup, err = decodePutLogsJSONObject(v)
 		if err != nil {
-			return &InvalidBodyFileError{Path: v, Err: fmt.Errorf("--body-file: %w", err)}
+			return nil, err
 		}
-		body = buf
+	case string:
+		var err error
+		logGroup, err = decodePutLogsJSONObject([]byte(v))
+		if err != nil {
+			return nil, err
+		}
+	case map[string]interface{}:
+		logGroup = v
+	default:
+		return body, nil
 	}
-	if body == nil {
-		return fmt.Errorf("no logs provided, please check the input")
+
+	canonicalizeMapKey(logGroup, "Topic")
+	deleteIfNil(logGroup, "Topic")
+	canonicalizeMapKey(logGroup, "Source")
+	deleteIfNil(logGroup, "Source")
+	canonicalizeMapKey(logGroup, "LogTags")
+	deleteIfNil(logGroup, "LogTags")
+	if tags, ok := logGroup["LogTags"]; ok {
+		normalizePutLogsKeyValueList(tags)
 	}
-	compressedData, rawSize, err := slsUtils.PreparePutLogsData(body)
-	if err != nil {
-		return err
+	canonicalizeMapKey(logGroup, "LogItems", "Logs")
+	if logItems, ok := logGroup["LogItems"].([]interface{}); ok {
+		for _, rawItem := range logItems {
+			item, ok := rawItem.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			canonicalizeMapKey(item, "Time")
+			canonicalizeMapKey(item, "TimeNs")
+			deleteIfNil(item, "TimeNs")
+			canonicalizeMapKey(item, "Contents")
+			if contents, ok := item["Contents"]; ok {
+				normalizePutLogsKeyValueList(contents)
+			}
+		}
 	}
-	if len(compressedData) > 10*1024*1024 {
-		return fmt.Errorf("log group size is too large, exceed 10MB")
-	}
-	a.openapiRequest.Headers["content-type"] = tea.String("application/x-protobuf")
-	a.openapiRequest.Headers["x-log-bodyrawsize"] = tea.String(strconv.Itoa(rawSize))
-	a.openapiRequest.Headers["x-log-compresstype"] = tea.String("lz4")
-	a.openapiParams.ReqBodyType = tea.String("binary")
-	a.openapiRequest.SetBody(compressedData)
-	return nil
+	return logGroup, nil
 }
 
 func (a *OpenapiContext) ProcessBody(ctx *cli.Context) error {
-	if a.product.GetLowerCode() == "sls" && a.api.Name == "PutLogs" {
-		return a.ProcessPutLogsBody(ctx)
-	}
 	if v, ok := BodyFlag(ctx.Flags()).GetValue(); ok {
 		a.openapiRequest.SetBody([]byte(v))
 	}
@@ -487,6 +586,15 @@ func (a *OpenapiContext) ProcessBody(ctx *cli.Context) error {
 		if a.openapiParams != nil && tea.StringValue(a.openapiParams.Style) == "RPC" {
 			a.openapiParams.ReqBodyType = tea.String("formData")
 		}
+	}
+
+	// for sls PutLogs
+	if a.product != nil && a.product.GetLowerCode() == "sls" && a.api != nil && a.api.Name == "PutLogs" && a.openapiRequest != nil {
+		normalized, err := normalizePutLogsBody(a.openapiRequest.Body)
+		if err != nil {
+			return err
+		}
+		a.openapiRequest.Body = normalized
 	}
 
 	return nil
@@ -676,16 +784,52 @@ func (a *OpenapiContext) RequestProcessors(ctx *cli.Context) error {
 	return a.checkRequiredParameters(ctx)
 }
 
-func (a *OpenapiContext) CheckResponseForPullLogs(response map[string]any) (string, error) {
-	responseBody := response["body"]
-	bodyStr, ok := responseBody.(string)
-	if !ok {
-		return "", fmt.Errorf("invalid response body for pulllogs parsing, please check")
+func getResponseHeaderString(headers any, key string) string {
+	switch h := headers.(type) {
+	case map[string]*string:
+		if v, ok := h[key]; ok {
+			return tea.StringValue(v)
+		}
+		for k, v := range h {
+			if strings.EqualFold(k, key) {
+				return tea.StringValue(v)
+			}
+		}
+	case map[string]string:
+		if v, ok := h[key]; ok {
+			return v
+		}
+		for k, v := range h {
+			if strings.EqualFold(k, key) {
+				return v
+			}
+		}
+	case map[string]any:
+		if v, ok := h[key]; ok && v != nil {
+			return fmt.Sprintf("%v", v)
+		}
+		for k, v := range h {
+			if strings.EqualFold(k, key) && v != nil {
+				return fmt.Sprintf("%v", v)
+			}
+		}
 	}
+	return ""
+}
 
-	bodyBytes, err := base64.StdEncoding.DecodeString(bodyStr)
-	if err != nil {
-		return "", err
+func (a *OpenapiContext) CheckResponseForPullLogs(response map[string]any) (string, error) {
+	var bodyBytes []byte
+	switch v := response["body"].(type) {
+	case []byte:
+		bodyBytes = v
+	case string:
+		var err error
+		bodyBytes, err = base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return "", err
+		}
+	default:
+		return "", fmt.Errorf("invalid response body for pulllogs parsing, please check")
 	}
 	if len(bodyBytes) == 0 {
 		return "", nil
@@ -695,9 +839,8 @@ func (a *OpenapiContext) CheckResponseForPullLogs(response map[string]any) (stri
 		return "", err
 	}
 	// extract count and next cursor from headers
-	responseHeaders := response["headers"].(map[string]any)
-	fmt.Printf("count: %s\n", responseHeaders["x-log-count"])
-	fmt.Printf("next_cursor: %s\n", responseHeaders["x-log-cursor"])
+	fmt.Printf("count: %s\n", getResponseHeaderString(response["headers"], "x-log-count"))
+	fmt.Printf("next_cursor: %s\n", getResponseHeaderString(response["headers"], "x-log-cursor"))
 
 	return string(result), nil
 }
