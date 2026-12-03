@@ -1,6 +1,7 @@
 package flowcli
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"os"
@@ -20,7 +21,7 @@ func TestNPMInstallUsesEndpointSuffix(t *testing.T) {
 	previousGet, previousExec := httpGetFunc, execCommandFunc
 	t.Cleanup(func() { httpGetFunc, execCommandFunc = previousGet, previousExec })
 	requested := ""
-	httpGetFunc = func(address string) (*http.Response, error) {
+	httpGetFunc = func(_ context.Context, address string) (*http.Response, error) {
 		requested = address
 		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(" 1.2.3\n"))}, nil
 	}

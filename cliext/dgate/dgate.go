@@ -15,6 +15,7 @@ import (
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/config"
+	"github.com/aliyun/aliyun-cli/v3/internal/updatecheck"
 	"github.com/aliyun/aliyun-cli/v3/openapi"
 	"github.com/aliyun/aliyun-cli/v3/util"
 	cloudendpoint "github.com/aliyun/aliyun-openapi-runtime/endpoint"
@@ -153,9 +154,11 @@ func (c *Context) ensureInstalled() error {
 		return nil
 	}
 	if !c.installed {
-		version, err := getRemoteVersionFunc(c.baseURL() + "/latest.txt")
+		base := c.baseURL()
+		version, err := getRemoteVersionFunc(base + "/latest.txt")
 		if err != nil {
-			return fmt.Errorf("dgate is not installed and auto-download failed: %v\ntry: curl -fsSL %s/latest.txt", err, c.baseURL())
+			return fmt.Errorf("dgate is not installed and auto-download failed: %v\ntry: curl -fsSL %s/latest.txt",
+				updatecheck.RedactErrorText(err.Error()), updatecheck.RedactErrorText(base))
 		}
 		c.versionRemote = version
 		if err := c.install(); err != nil {
@@ -164,25 +167,29 @@ func (c *Context) ensureInstalled() error {
 		_ = c.writeCheckTime()
 		return nil
 	}
-	if !c.needCheckVersion() {
-		return nil
+	return nil
+}
+
+// Upgrade installs the latest dgate release. It backs
+// `aliyun extension update --name dgate`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	if err := c.initialize(); err != nil {
+		return err
+	}
+	if c.useExternalBinary {
+		return fmt.Errorf("dgate is managed externally via %s; unset it to let `aliyun extension update` manage the binary", execPathEnv)
 	}
 	version, err := getRemoteVersionFunc(c.baseURL() + "/latest.txt")
 	if err != nil {
-		c.warn("failed to check for dgate updates: %v", err)
-		_ = c.writeCheckTime()
-		return nil
+		return fmt.Errorf("failed to resolve the latest dgate version: %v", updatecheck.RedactErrorText(err.Error()))
 	}
 	c.versionRemote = version
-	if err := c.readLocalVersion(); err != nil {
-		c.versionLocal = ""
-	}
-	if c.versionLocal != c.versionRemote {
-		if err := c.install(); err != nil {
-			c.warn("failed to update dgate to %s: %v", c.versionRemote, err)
-		}
+	if err := c.install(); err != nil {
+		return err
 	}
 	_ = c.writeCheckTime()
+	fmt.Fprintf(ctx.Stdout(), "dgate updated to %s.\n", version)
 	return nil
 }
 
@@ -191,11 +198,12 @@ func (c *Context) install() error {
 		return fmt.Errorf("refusing to download dgate: invalid version %q", c.versionRemote)
 	}
 	url := c.baseURL() + "/" + c.versionRemote + "/" + c.artifactName()
-	c.warn("Installing dgate %s from %s ...", c.versionRemote, url)
+	c.warn("Installing dgate %s from %s ...", c.versionRemote, updatecheck.RedactErrorText(url))
 	tmpFile := c.execFilePath + ".tmp"
 	if err := downloadBinaryFunc(url, tmpFile); err != nil {
 		_ = os.Remove(tmpFile)
-		return fmt.Errorf("failed to download dgate from %s: %v", url, err)
+		return fmt.Errorf("failed to download dgate from %s: %v",
+			updatecheck.RedactErrorText(url), updatecheck.RedactErrorText(err.Error()))
 	}
 	if err := verifySHA256(url+".sha256", tmpFile); err != nil {
 		_ = os.Remove(tmpFile)
@@ -373,14 +381,15 @@ func verifySHA256(checksumURL, filePath string) error {
 	req.Header.Set("User-Agent", "aliyun-cli/"+cli.Version)
 	resp, err := httpDoFunc(req)
 	if err != nil {
-		return fmt.Errorf("failed to fetch checksum %s: %v", checksumURL, err)
+		return fmt.Errorf("failed to fetch checksum %s: %v",
+			updatecheck.RedactErrorText(checksumURL), updatecheck.RedactErrorText(err.Error()))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil
 	}
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("checksum HTTP %d from %s", resp.StatusCode, checksumURL)
+		return fmt.Errorf("checksum HTTP %d from %s", resp.StatusCode, updatecheck.RedactErrorText(checksumURL))
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 256))
 	if err != nil {
@@ -388,7 +397,7 @@ func verifySHA256(checksumURL, filePath string) error {
 	}
 	want := strings.Fields(string(body))
 	if len(want) == 0 {
-		return fmt.Errorf("empty checksum from %s", checksumURL)
+		return fmt.Errorf("empty checksum from %s", updatecheck.RedactErrorText(checksumURL))
 	}
 	f, err := os.Open(filePath)
 	if err != nil {

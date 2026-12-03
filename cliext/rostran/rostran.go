@@ -3,6 +3,7 @@ package rostran
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -46,14 +48,13 @@ var (
 	getLatestRostranVersionFunc = GetLatestRostranVersion
 	downloadAndExtractFunc      = DownloadAndExtract
 	execCommandFunc             = exec.Command
+	execCommandContextFunc      = exec.CommandContext
 	httpGetFunc                 = downloadHTTPGet
 	moveDirFunc                 = moveDir
 	runtimeGOOSFunc             = func() string { return runtime.GOOS }
 	runtimeGOARCHFunc           = func() string { return runtime.GOARCH }
 	timeNowFunc                 = func() time.Time { return time.Now() }
 )
-
-const versionCheckTTL = 24 * time.Hour
 
 const versionCacheFileName = ".rostran_version_check"
 
@@ -126,7 +127,6 @@ func (c *Context) Run(args []string) error {
 		return fmt.Errorf("failed to execute %s %v: %v", c.execFilePath, newArgs, err)
 	}
 
-	c.maybeShowUpgradeHint()
 	return nil
 }
 
@@ -604,17 +604,48 @@ func firstPathComponent(p string) string {
 }
 
 func (c *Context) GetLocalVersion() error {
+	return c.GetLocalVersionContext(context.Background())
+}
+
+// GetLocalVersionContext runs the version query under ctx so a canceled
+// update check kills the probe instead of leaving it running.
+func (c *Context) GetLocalVersionContext(ctx context.Context) error {
 	if !c.installed {
 		c.versionLocal = ""
 		return fmt.Errorf("rostran not installed")
 	}
-	cmd := execCommandFunc(c.execFilePath, "--version")
+	cmd := execCommandContextFunc(ctx, c.execFilePath, "--version")
 	output, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("failed to execute %s --version: %v", c.execFilePath, err)
 	}
-	c.versionLocal = strings.TrimSpace(string(output))
+	c.versionLocal = parseLocalVersion(string(output))
 	return nil
+}
+
+// localVersionPattern matches the version token in the tool output. The
+// upstream binary prints a prefixed line such as "rostran 0.28.1", which the
+// shared SemVer comparison cannot parse as a whole.
+var localVersionPattern = regexp.MustCompile(`[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*`)
+
+func parseLocalVersion(output string) string {
+	if v := localVersionPattern.FindString(output); v != "" {
+		return v
+	}
+	return strings.TrimSpace(output)
+}
+
+// Upgrade updates rostran to the latest release. It backs
+// `aliyun extension update --name rostran` and reuses the `aliyun rostran upgrade`
+// implementation.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	c.InitBasicInfo()
+	c.CheckOsTypeAndArch()
+	if !c.osSupport {
+		return fmt.Errorf("your os type %s and arch %s is not supported now", c.osType, c.osArch)
+	}
+	return c.SelfUpgrade()
 }
 
 func (c *Context) SelfUpgrade() error {
@@ -722,64 +753,6 @@ func (c *Context) writeVersionCache(installed, remote string) {
 		return
 	}
 	_ = os.WriteFile(c.versionCachePath(), data, 0600)
-}
-
-func (c *Context) readVersionCache() (rostranVersionCache, bool) {
-	var cache rostranVersionCache
-	data, err := os.ReadFile(c.versionCachePath())
-	if err != nil {
-		return cache, false
-	}
-	if err := json.Unmarshal(data, &cache); err != nil {
-		return cache, false
-	}
-	return cache, true
-}
-
-func (c *Context) maybeShowUpgradeHint() {
-	if !c.installed {
-		return
-	}
-
-	cache, ok := c.readVersionCache()
-	if !ok {
-		c.bootstrapVersionCache()
-		return
-	}
-
-	now := timeNowFunc().Unix()
-	if now-cache.LastRemoteCheck > int64(versionCheckTTL.Seconds()) {
-		if remote, err := getLatestRostranVersionFunc(); err == nil && remote != "" {
-			cache.LastKnownRemote = remote
-			cache.LastRemoteCheck = now
-			if data, err := json.Marshal(cache); err == nil {
-				_ = os.WriteFile(c.versionCachePath(), data, 0600)
-			}
-		}
-	}
-
-	c.printUpgradeHint(cache.InstalledVersion, cache.LastKnownRemote)
-}
-
-func (c *Context) bootstrapVersionCache() {
-	if err := c.GetLocalVersion(); err != nil || c.versionLocal == "" {
-		return
-	}
-	remote, err := getLatestRostranVersionFunc()
-	if err != nil || remote == "" {
-		return
-	}
-	c.writeVersionCache(c.versionLocal, remote)
-	c.printUpgradeHint(c.versionLocal, remote)
-}
-
-func (c *Context) printUpgradeHint(installed, remote string) {
-	if remote == "" || installed == "" || remote == installed {
-		return
-	}
-	fmt.Fprintf(c.originCtx.Stderr(),
-		"\nNote: a newer rostran version %s is available (you have %s). Run `aliyun rostran upgrade` to update.\n",
-		remote, installed)
 }
 
 func (c *Context) RemoveFlagsForMainCli(args []string) ([]string, error) {

@@ -122,3 +122,33 @@ func TestPipInstallSurfacesRealPipError(t *testing.T) {
 		}
 	})
 }
+
+// TestPipInstallFailureSemantics runs on every platform. It does not re-exec the
+// test binary, so it also covers the Windows build where the
+// stderr-surfacing test above is skipped: a missing pip binary fails both the
+// install and the upgrade attempt.
+func TestPipInstallFailureSemantics(t *testing.T) {
+	origExec := execCommandFunc
+	origTransport := http.DefaultTransport
+	t.Cleanup(func() {
+		execCommandFunc = origExec
+		http.DefaultTransport = origTransport
+	})
+	http.DefaultTransport = pythonDownloadTransport(func(*http.Request) (*http.Response, error) {
+		return nil, fmt.Errorf("simulated offline")
+	})
+	execCommandFunc = func(string, ...string) *exec.Cmd {
+		return exec.Command(filepath.Join(t.TempDir(), "missing-pip"))
+	}
+
+	ctx, _, _ := newOriginCtx()
+	c := NewContext(ctx)
+	c.venvPipPath = filepath.Join(t.TempDir(), "pip")
+
+	if err := c.pipInstall(false); err == nil {
+		t.Fatal("a failed install must be surfaced")
+	}
+	if err := c.pipInstall(true); err != nil {
+		t.Fatalf("a failed upgrade must stay non-fatal, got %v", err)
+	}
+}

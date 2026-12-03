@@ -73,7 +73,12 @@ func TestNewCms2Command_RunSuppressesExitError(t *testing.T) {
 		return exec.Command("bash", "-c", "exit 1")
 	}
 
-	ctx, stdout, _ := newTestCtx()
+	ctx, stdout, stderr := newTestCtx()
+	noticeQueried := false
+	ctx.SetUpdateNoticeProvider(func() ([]cli.UpdateNotice, func(bool)) {
+		noticeQueried = true
+		return []cli.UpdateNotice{{Severity: "update", Message: "upgrade cms2"}}, func(bool) {}
+	})
 	config.AddFlags(ctx.Flags())
 	cpFlag := ctx.Flags().Get(config.ConfigurePathFlagName)
 	cpFlag.SetAssigned(true)
@@ -87,5 +92,11 @@ func TestNewCms2Command_RunSuppressesExitError(t *testing.T) {
 	}
 	if stdout.Len() > 0 {
 		t.Errorf("no ANSI error text should appear on stdout, got: %q", stdout.String())
+	}
+	if noticeQueried {
+		t.Errorf("no update notice should be appended to the subprocess output")
+	}
+	if stderr.Len() > 0 {
+		t.Errorf("stderr must keep only the subprocess envelope, got: %q", stderr.String())
 	}
 }

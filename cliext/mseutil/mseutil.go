@@ -1,6 +1,7 @@
 package mseutil
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/config"
+	"github.com/aliyun/aliyun-cli/v3/internal/updatecheck"
 	"github.com/aliyun/aliyun-cli/v3/util"
 	cloudendpoint "github.com/aliyun/aliyun-openapi-runtime/endpoint"
 )
@@ -158,8 +160,8 @@ func (c *Context) downloadURL() string {
 
 // GetRemoteBinaryVersion returns a fingerprint for the remote binary via HEAD ETag
 // (mseutil OSS has no version.txt channel).
-func GetRemoteBinaryVersion(downloadURL string) (string, error) {
-	req, err := cloudendpoint.NewRequest(http.MethodHead, downloadURL, nil)
+func GetRemoteBinaryVersion(ctx context.Context, downloadURL string) (string, error) {
+	req, err := cloudendpoint.NewRequestWithContext(ctx, http.MethodHead, downloadURL, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to create request for %s: %v", downloadURL, err)
 	}
@@ -197,9 +199,9 @@ func (c *Context) EnsureInstalledAndUpdated() error {
 	}
 
 	if !c.installed {
-		version, err := getRemoteBinaryVersionFunc(c.downloadURL())
+		version, err := getRemoteBinaryVersionFunc(context.Background(), c.downloadURL())
 		if err != nil {
-			return fmt.Errorf("mseutil is not installed and auto-download failed: %v", err)
+			return fmt.Errorf("mseutil is not installed and auto-download failed: %v", updatecheck.RedactErrorText(err.Error()))
 		}
 		c.versionRemote = version
 		if err := c.Install(); err != nil {
@@ -209,43 +211,44 @@ func (c *Context) EnsureInstalledAndUpdated() error {
 		return nil
 	}
 
-	if os.Getenv("ALIBABA_CLOUD_MSEUTIL_NO_UPDATE_CHECK") == "1" {
-		return nil
-	}
-	if !c.NeedCheckVersion() {
-		return nil
-	}
+	return nil
+}
 
-	version, err := getRemoteBinaryVersionFunc(c.downloadURL())
+// Upgrade installs the latest mseutil binary. It backs
+// `aliyun extension update --name mseutil`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	if err := c.InitializeAndValidatePlatform(); err != nil {
+		return err
+	}
+	if c.useExternalBinary {
+		return fmt.Errorf("mseutil is managed externally via ALIBABA_CLOUD_MSEUTIL_EXEC_PATH; unset it to let `aliyun extension update` manage the binary")
+	}
+	version, err := getRemoteBinaryVersionFunc(context.Background(), c.downloadURL())
 	if err != nil {
-		// upgrade is best-effort when already installed
-		return nil
+		return fmt.Errorf("failed to resolve the latest mseutil build: %v", updatecheck.RedactErrorText(err.Error()))
 	}
 	c.versionRemote = version
-
-	if err := c.GetLocalVersion(); err != nil {
-		// missing local fingerprint → treat as need update
-		c.versionLocal = ""
-	}
-	if c.versionLocal != c.versionRemote {
-		if err := c.Install(); err != nil {
-			return nil
-		}
+	if err := c.Install(); err != nil {
+		return err
 	}
 	_ = c.UpdateCheckCacheTime()
+	fmt.Fprintln(ctx.Stdout(), "mseutil updated to the latest build.")
 	return nil
 }
 
 func (c *Context) Install() error {
 	url := c.downloadURL()
+	redactedURL := updatecheck.RedactErrorText(url)
 	if c.originCtx != nil {
-		fmt.Fprintf(c.originCtx.Stderr(), "Installing mseutil from %s ...\n", url)
+		fmt.Fprintf(c.originCtx.Stderr(), "Installing mseutil from %s ...\n", redactedURL)
 	}
 
 	tmpFile := c.execFilePath + ".tmp"
 	if err := downloadBinaryFunc(url, tmpFile); err != nil {
 		_ = os.Remove(tmpFile)
-		return fmt.Errorf("failed to download mseutil from %s: %v", url, err)
+		return fmt.Errorf("failed to download mseutil from %s: %v",
+			redactedURL, updatecheck.RedactErrorText(err.Error()))
 	}
 
 	if runtimeGOOSFunc() != "windows" {

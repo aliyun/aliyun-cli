@@ -37,6 +37,16 @@ func skillStripFlags() map[string]bool {
 	return flags
 }
 
+// Upgrade installs the latest acr-skill binary. It backs
+// `aliyun extension update --name acrutil`.
+func Upgrade(ctx *cli.Context) error {
+	m := binmgr.New(skillConfig, ctx)
+	if err := m.InitializeAndValidatePlatform(); err != nil {
+		return err
+	}
+	return m.Upgrade()
+}
+
 // NewSkillCommand creates the `acrutil skill` subcommand.
 func NewSkillCommand() *cli.Command {
 	return &cli.Command{

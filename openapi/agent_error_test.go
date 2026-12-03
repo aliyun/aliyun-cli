@@ -889,13 +889,29 @@ func TestNormalizeAgentErrorOAuthRefreshFailure(t *testing.T) {
 
 func TestNormalizeAgentErrorServerErrorsShareOneEnvelope(t *testing.T) {
 	serverBody := `{"RequestId":"req-1","Code":"Throttling.User","Message":"slow down"}`
+	implicitDenyBody := `{"RequestId":"req-2","Code":"Forbidden.RAM","Message":"denied",` +
+		`"AccessDeniedDetail":{"AuthAction":"ecs:DescribeInstances","NoPermissionType":"ImplicitDeny",` +
+		`"PolicyType":"AccountLevelIdentityBasedPolicy","AuthPrincipalType":"SubUser",` +
+		`"AuthPrincipalOwnerId":"1234","AuthPrincipalDisplayName":"alice","EncodedDiagnosticMessage":"diagnostic"}}`
+	explicitDenyBody := `{"RequestId":"req-3","Code":"Forbidden.RAM","Message":"explicitly denied",` +
+		`"AccessDeniedDetail":{"AuthAction":"ecs:StopInstance","NoPermissionType":"ExplicitDeny"}}`
+	implicitDenyDetail := map[string]interface{}{
+		"AuthAction":               "ecs:DescribeInstances",
+		"NoPermissionType":         "ImplicitDeny",
+		"PolicyType":               "AccountLevelIdentityBasedPolicy",
+		"AuthPrincipalType":        "SubUser",
+		"AuthPrincipalOwnerId":     "1234",
+		"AuthPrincipalDisplayName": "alice",
+		"EncodedDiagnosticMessage": "diagnostic",
+	}
 	tests := []struct {
-		name          string
-		err           error
-		wantMessage   string
-		wantCode      string
-		wantStatus    int
-		wantRequestID string
+		name                   string
+		err                    error
+		wantMessage            string
+		wantCode               string
+		wantStatus             int
+		wantRequestID          string
+		wantAccessDeniedDetail map[string]interface{}
 	}{
 		{
 			name:          "old SDK server keeps request id",
@@ -904,6 +920,27 @@ func TestNormalizeAgentErrorServerErrorsShareOneEnvelope(t *testing.T) {
 			wantCode:      "Throttling.User",
 			wantStatus:    429,
 			wantRequestID: "req-1",
+		},
+		{
+			name:                   "old SDK implicit deny keeps the whole detail object",
+			err:                    legacyapi.NewServerError(403, implicitDenyBody, ""),
+			wantMessage:            "denied",
+			wantCode:               "Forbidden.RAM",
+			wantStatus:             403,
+			wantRequestID:          "req-2",
+			wantAccessDeniedDetail: implicitDenyDetail,
+		},
+		{
+			name:          "old SDK explicit deny keeps the denial type",
+			err:           legacyapi.NewServerError(403, explicitDenyBody, ""),
+			wantMessage:   "explicitly denied",
+			wantCode:      "Forbidden.RAM",
+			wantStatus:    403,
+			wantRequestID: "req-3",
+			wantAccessDeniedDetail: map[string]interface{}{
+				"AuthAction":       "ecs:StopInstance",
+				"NoPermissionType": "ExplicitDeny",
+			},
 		},
 		{
 			name:        "Tea SDK server",
@@ -919,6 +956,38 @@ func TestNormalizeAgentErrorServerErrorsShareOneEnvelope(t *testing.T) {
 			wantCode:    "ServiceUnavailable",
 			wantStatus:  503,
 		},
+		{
+			name: "Tea SDK implicit deny keeps the whole detail object",
+			err: tea.NewSDKError(map[string]interface{}{
+				"statusCode":         403,
+				"code":               "Forbidden.RAM",
+				"message":            "denied",
+				"accessDeniedDetail": implicitDenyDetail,
+			}),
+			wantMessage:            "denied",
+			wantCode:               "Forbidden.RAM",
+			wantStatus:             403,
+			wantAccessDeniedDetail: implicitDenyDetail,
+		},
+		{
+			name: "Tea SDK explicit deny keeps the denial type",
+			err: tea.NewSDKError(map[string]interface{}{
+				"statusCode": 403,
+				"code":       "Forbidden.RAM",
+				"message":    "explicitly denied",
+				"accessDeniedDetail": map[string]interface{}{
+					"AuthAction":       "ecs:StopInstance",
+					"NoPermissionType": "ExplicitDeny",
+				},
+			}),
+			wantMessage: "explicitly denied",
+			wantCode:    "Forbidden.RAM",
+			wantStatus:  403,
+			wantAccessDeniedDetail: map[string]interface{}{
+				"AuthAction":       "ecs:StopInstance",
+				"NoPermissionType": "ExplicitDeny",
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -931,6 +1000,7 @@ func TestNormalizeAgentErrorServerErrorsShareOneEnvelope(t *testing.T) {
 			assert.Equal(t, tt.wantCode, envelope.ErrorCode)
 			assert.Equal(t, tt.wantStatus, envelope.StatusCode)
 			assert.Equal(t, tt.wantRequestID, envelope.RequestId)
+			assert.Equal(t, tt.wantAccessDeniedDetail, envelope.AccessDeniedDetail)
 			assert.Equal(t, "diagnose_error_code", envelope.Recovery.Action)
 			assert.Contains(t, envelope.Recovery.Command, "openapiexplorer get-error-code-solutions")
 			assert.Contains(t, envelope.Recovery.Command, "--error-code '"+tt.wantCode+"'")
@@ -938,6 +1008,40 @@ func TestNormalizeAgentErrorServerErrorsShareOneEnvelope(t *testing.T) {
 			assert.Equal(t, 2, agentErr.ExitCode())
 		})
 	}
+}
+
+func TestServerAgentErrorAccessDeniedDetailJSONKeepsUpstreamKeys(t *testing.T) {
+	body := `{"RequestId":"req-9","Code":"Forbidden.RAM","Message":"denied",` +
+		`"AccessDeniedDetail":{"AuthAction":"ecs:DescribeInstances","NoPermissionType":"ImplicitDeny",` +
+		`"PolicyType":"AccountLevelIdentityBasedPolicy","AuthPrincipalType":"SubUser",` +
+		`"AuthPrincipalOwnerId":"1234","AuthPrincipalDisplayName":"alice","EncodedDiagnosticMessage":"diagnostic"}}`
+	got := normalizeAgentErrorWithSearch(legacyapi.NewServerError(403, body, ""), []string{"ecs", "DescribeInstances"}, nil)
+	var agentErr *cli.AgentError
+	require.ErrorAs(t, got, &agentErr)
+
+	encoded, marshalErr := json.Marshal(agentErr.WithSchemaVersion().Envelope())
+	require.NoError(t, marshalErr)
+	assert.JSONEq(t, `{
+		"schemaVersion":"v1",
+		"message":"denied",
+		"error_code":"Forbidden.RAM",
+		"status_code":403,
+		"request_id":"req-9",
+		"access_denied_detail":{
+			"AuthAction":"ecs:DescribeInstances",
+			"NoPermissionType":"ImplicitDeny",
+			"PolicyType":"AccountLevelIdentityBasedPolicy",
+			"AuthPrincipalType":"SubUser",
+			"AuthPrincipalOwnerId":"1234",
+			"AuthPrincipalDisplayName":"alice",
+			"EncodedDiagnosticMessage":"diagnostic"
+		},
+		"recovery":{
+			"action":"diagnose_error_code",
+			"command":"aliyun openapiexplorer GetErrorCodeSolutions --errorCode 'Forbidden.RAM' --product Ecs --acceptLanguage en-US --region cn-hangzhou",
+			"hint":"Look up diagnostic solutions for error code Forbidden.RAM."
+		}
+	}`, string(encoded))
 }
 
 func TestServerAgentErrorDiagnoseCommandMatchesCallerStyle(t *testing.T) {

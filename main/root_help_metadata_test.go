@@ -19,7 +19,7 @@ func TestNewRootHelpInputDeclaresStableGroupsAndFlags(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, []string{
-		"configure", "plugin", "upgrade", "version", "auto-completion", "mock", "utils",
+		"configure", "extension", "plugin", "upgrade", "version", "auto-completion", "mock", "utils",
 	}, rootHelpNamesByGroup(input.Commands, openapi.RootGroupCore))
 	assert.Equal(t, []string{
 		"utils mcp-proxy", "utils go-migrate",

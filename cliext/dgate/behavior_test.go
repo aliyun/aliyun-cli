@@ -212,7 +212,7 @@ func TestFreshInstallFailureAndInvalidVersion(t *testing.T) {
 	}
 }
 
-func TestVersionCheckSkipsAndUpdates(t *testing.T) {
+func TestInstalledPathSkipsVersionCheck(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(execPathEnv, "")
 	prevOS := runtimeGOOSFunc
@@ -231,9 +231,9 @@ func TestVersionCheckSkipsAndUpdates(t *testing.T) {
 	prevVer := getRemoteVersionFunc
 	getConfigurePathFunc = func() string { return dir }
 	timeNowFunc = func() time.Time { return now.Add(time.Minute) }
-	called := false
+	calls := 0
 	getRemoteVersionFunc = func(string) (string, error) {
-		called = true
+		calls++
 		return "0.6.23", nil
 	}
 	t.Cleanup(func() {
@@ -247,8 +247,8 @@ func TestVersionCheckSkipsAndUpdates(t *testing.T) {
 	if err := c.initialize(); err != nil || c.ensureInstalled() != nil {
 		t.Fatal(err)
 	}
-	if called {
-		t.Fatal("fresh cache should skip the remote check")
+	if calls != 0 {
+		t.Fatal("installed path must not resolve remote versions")
 	}
 
 	timeNowFunc = func() time.Time { return now.Add(VersionCheckTTL + time.Second) }
@@ -258,22 +258,22 @@ func TestVersionCheckSkipsAndUpdates(t *testing.T) {
 	if err := c.ensureInstalled(); err != nil {
 		t.Fatal(err)
 	}
-	if !called {
-		t.Fatal("stale cache should check")
+	if calls != 0 {
+		t.Fatal("stale cache must not trigger a remote check either")
 	}
 
 	var stderr bytes.Buffer
 	c.originCtx = cli.NewCommandContext(io.Discard, &stderr)
 	timeNowFunc = func() time.Time { return now.Add(2*VersionCheckTTL + 2*time.Second) }
 	getRemoteVersionFunc = func(string) (string, error) { return "9.9.9", nil }
-	prevDL := downloadBinaryFunc
-	downloadBinaryFunc = func(string, string) error { return os.ErrPermission }
-	t.Cleanup(func() { downloadBinaryFunc = prevDL })
 	if err := c.ensureInstalled(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(stderr.String(), "failed to update") {
-		t.Fatalf("stderr %q", stderr.String())
+	if stderr.String() != "" {
+		t.Fatalf("installed path must stay silent, got %q", stderr.String())
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, "dgate")); string(data) != "old" {
+		t.Fatalf("installed binary must not be replaced by a check: %q", string(data))
 	}
 }
 
@@ -323,6 +323,10 @@ func TestWindowsReplaceAndChecksumPaths(t *testing.T) {
 	}
 	if !strings.HasSuffix(c.execFilePath, "dgate.exe") {
 		t.Fatalf("exec %s", c.execFilePath)
+	}
+	c.installed = false
+	if err := os.Remove(c.execFilePath); err != nil {
+		t.Fatal(err)
 	}
 	if err := c.ensureInstalled(); err != nil {
 		t.Fatal(err)

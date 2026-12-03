@@ -3,6 +3,7 @@ package agentbay
 import (
 	"archive/tar"
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -49,6 +50,7 @@ var (
 	downloadAndInstallFunc       = DownloadAndInstall
 	loadAgentBayProfileFunc      = loadAgentBayProfile
 	execCommandFunc              = exec.Command
+	execCommandContextFunc       = exec.CommandContext
 	httpGetFunc                  = cloudendpoint.HTTPGet
 	httpDoFunc                   = func(req *http.Request) (*http.Response, error) {
 		client := &http.Client{
@@ -87,23 +89,6 @@ func (c *Context) Run(args []string) error {
 		c.versionRemote = latestVersionRemote
 		if err := c.Install(); err != nil {
 			return err
-		}
-		if err := c.UpdateCheckCacheTime(); err != nil {
-			return err
-		}
-	} else if c.NeedCheckVersion() {
-		latestVersionRemote, err := getLatestAgentBayVersionFunc()
-		if err != nil {
-			return err
-		}
-		c.versionRemote = latestVersionRemote
-		if err := c.GetLocalVersion(); err != nil {
-			return err
-		}
-		if c.versionLocal != c.versionRemote {
-			if err := c.Install(); err != nil {
-				return err
-			}
 		}
 		if err := c.UpdateCheckCacheTime(); err != nil {
 			return err
@@ -328,6 +313,28 @@ func mergeAgentBayEnv(base []string, agentBayEnvs map[string]string) []string {
 	return result
 }
 
+// Upgrade installs the latest agentbay CLI release. It backs
+// `aliyun extension update --name agentbay`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	c.InitBasicInfo()
+	c.CheckOsTypeAndArch()
+	if !c.osSupport {
+		return fmt.Errorf("your os type %s and arch %s is not supported now", c.osType, c.osArch)
+	}
+	latest, err := getLatestAgentBayVersionFunc()
+	if err != nil {
+		return err
+	}
+	c.versionRemote = latest
+	if err := c.Install(); err != nil {
+		return err
+	}
+	_ = c.UpdateCheckCacheTime()
+	fmt.Fprintf(ctx.Stdout(), "agentbay updated to %s.\n", latest)
+	return nil
+}
+
 func (c *Context) InitBasicInfo() {
 	c.configPath = getConfigurePathFunc()
 	c.checkVersionCacheFilePath = filepath.Join(c.configPath, ".agentbay_version_check")
@@ -516,11 +523,17 @@ func extractAgentBayTarGz(src string, exeFilePath string) error {
 }
 
 func (c *Context) GetLocalVersion() error {
+	return c.GetLocalVersionContext(context.Background())
+}
+
+// GetLocalVersionContext runs the version query under ctx so a canceled
+// update check kills the probe instead of leaving it running.
+func (c *Context) GetLocalVersionContext(ctx context.Context) error {
 	if !c.installed {
 		c.versionLocal = ""
 		return fmt.Errorf("agentbay not installed")
 	}
-	cmd := execCommandFunc(c.execFilePath, "version")
+	cmd := execCommandContextFunc(ctx, c.execFilePath, "version")
 	output, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("failed to execute %s %s: %v", c.execFilePath, "version", err)

@@ -27,7 +27,7 @@ func TestPluginNoticesRequireMatchingOwnerAndValidCache(t *testing.T) {
 	previous := cli.Version
 	cli.Version = "3.5.3"
 	t.Cleanup(func() { cli.Version = previous })
-	for _, scenario := range []string{"update", "other_owner", "passthrough", "removed", "already_upgraded", "expired", "changed_proof", "legacy_proof", "timestamp_only_proof"} {
+	for _, scenario := range []string{"update", "other_owner", "other_scope", "passthrough", "removed", "already_upgraded", "expired", "changed_proof", "legacy_proof", "timestamp_only_proof"} {
 		t.Run(scenario, func(t *testing.T) {
 			s := testService(t)
 			require.NoError(t, os.MkdirAll(s.dir(), 0700))
@@ -45,10 +45,14 @@ func TestPluginNoticesRequireMatchingOwnerAndValidCache(t *testing.T) {
 					Name: "example", Current: "0.9.0", Latest: "2.0.0", Status: "update_available", Command: "aliyun plugin update --name example",
 				}}},
 				PluginProof: trust.CacheProof{SchemaVersion: 2, StatePath: statePath, StateHash: hex.EncodeToString(sum[:]), ValidUntil: s.Now().Add(time.Hour)},
+				// The plugin result belongs to the scope it was checked under.
+				PluginScopeKey: s.scopeKey(),
 			}
 			switch scenario {
 			case "other_owner":
 				ctx.SetUpdateOwner("meta", "unrelated")
+			case "other_scope":
+				snapshot.PluginScopeKey = "checked-under-another-plugin-source"
 			case "passthrough":
 				ctx.SetUpdateOwner("passthrough", "example")
 			case "removed":
@@ -77,6 +81,8 @@ func TestPluginNoticesRequireMatchingOwnerAndValidCache(t *testing.T) {
 			require.Equal(t, "1.0.0", notices[0].Current, "use the installed version, not the older snapshot")
 			require.Equal(t, "example", notices[0].Component)
 			require.Equal(t, "2.0.0", notices[0].Latest)
+			require.Equal(t, "aliyun extension update --name example", notices[0].Command,
+				"a cached legacy plugin command is rewritten to the unified guidance")
 			require.Contains(t, notices[0].Message, "Upgrade the CLI first")
 		})
 	}
@@ -129,19 +135,19 @@ func (f offlineUpdateTransport) RoundTrip(r *http.Request) (*http.Response, erro
 func TestWorkerValidationAndExplicitCheckFailure(t *testing.T) {
 	s := testService(t)
 	for _, args := range [][]string{nil, {"--wrong", "dir", "--scope", "key"}, {"--config-dir", "relative", "--scope", "key"}} {
-		require.Zero(t, RunWorker(args))
+		require.Zero(t, RunWorker(args, nil))
 	}
 	args := []string{"--config-dir", s.ConfigDir, "--scope", s.key()}
-	require.Zero(t, RunWorker([]string{"--config-dir", s.ConfigDir, "--scope", "different-scope"}))
+	require.Zero(t, RunWorker([]string{"--config-dir", s.ConfigDir, "--scope", "different-scope"}, nil))
 	// A recently checked cache makes the real worker return without networking.
 	before := cache{AttemptAt: time.Now().UTC()}
 	require.NoError(t, writeJSON(s.path(".json"), before))
-	require.Zero(t, RunWorker(args))
+	require.Zero(t, RunWorker(args, nil))
 	var after cache
 	require.NoError(t, readJSON(s.path(".json"), &after))
 	require.True(t, before.AttemptAt.Equal(after.AttemptAt))
 	t.Setenv(updatenotifier.DisableEnv, "1")
-	require.Zero(t, RunWorker(args))
+	require.Zero(t, RunWorker(args, nil))
 	t.Setenv(updatenotifier.DisableEnv, "0")
 	previous := http.DefaultTransport
 	http.DefaultTransport = offlineUpdateTransport(func(*http.Request) (*http.Response, error) {
@@ -149,7 +155,7 @@ func TestWorkerValidationAndExplicitCheckFailure(t *testing.T) {
 	})
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	var out, stderr bytes.Buffer
-	err := RunCheck(s.ConfigDir, cli.NewCommandContext(&out, &stderr))
+	err := RunCheck(s.ConfigDir, cli.NewCommandContext(&out, &stderr), nil)
 	require.ErrorContains(t, err, "CLI version check failed")
 	require.Contains(t, out.String(), "Alibaba Cloud CLI")
 	require.Empty(t, stderr.String(), "the command framework renders the returned error")
@@ -163,10 +169,10 @@ func TestInvalidSettingsDisableAutomaticDiagnostics(t *testing.T) {
 	require.Error(t, err)
 	var out, stderr bytes.Buffer
 	ctx := cli.NewCommandContext(&out, &stderr)
-	require.NotPanics(t, func() { Begin(s.ConfigDir, ctx, []string{"ecs", "DescribeRegions"}) })
+	require.NotPanics(t, func() { Begin(s.ConfigDir, ctx, []string{"ecs", "DescribeRegions"}, nil) })
 	require.Empty(t, out.String())
 	require.Empty(t, stderr.String())
-	require.Error(t, RunCheck(s.ConfigDir, ctx))
+	require.Error(t, RunCheck(s.ConfigDir, ctx, nil))
 	require.NoError(t, os.Remove(settingsPath))
 	t.Setenv("ALIBABA_CLOUD_ENDPOINT_SUFFIX", "invalid.example")
 	_, err = New(s.ConfigDir)

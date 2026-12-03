@@ -433,9 +433,30 @@ Saving profile[uri] ...Done.
 
 ## 请求配置
 
-### 签名版本（短横线命令）
+### 请求超时
 
-仅支持短横线命令（例如 `aliyun ecs describe-instances`）。`--cli-sign-version` / Profile `signature_version` / `ALIBABA_CLOUD_SIGNATURE_VERSION` 当前仅支持：
+通过 `aliyun-openapi-runtime` 执行的 OpenAPI（短横线风格）命令在 profile 和命令行都未指定时，使用以下默认网络超时：
+
+| 项目 | 默认值 | 覆盖方式 |
+| --- | --- | --- |
+| 连接超时 | 5 秒 | `--connect-timeout <秒>` 或 profile 的 `connect_timeout` 字段 |
+| 读超时 | 10 秒 | `--read-timeout <秒>` 或 profile 的 `read_timeout` 字段 |
+
+超时按命令行参数、profile、接口元数据超时（存在且为正数时）、内置默认值的顺序解析。元数据超时为 0 或负数时视为未设置，回退到内置默认值。
+
+以上默认值仅适用于 OpenAPI 运行时命令。内置 OSS 命令（`aliyun oss ...`）在 profile 与命令行都未指定时，沿用自身的连接 120 秒 / 读 1200 秒默认值；外部插件命令仅在 profile 设置超时时通过 `ALIBABA_CLOUD_CONNECT_TIMEOUT` / `ALIBABA_CLOUD_READ_TIMEOUT` 继承，否则由插件自身默认值决定。
+
+SSE 流式响应仍使用连接超时，以及仅约束等待响应头的读超时（默认分别为 5 秒和 10 秒）。流式连接不设置整体请求超时，因此即使响应持续超过读超时也会完整接收。接口元数据不会缩短 SSE 的响应头等待时间；显式设置 `--connect-timeout`、`--read-timeout` 或 profile 值时仍会生效。
+
+```sh
+aliyun ecs describe-instances --connect-timeout 3 --read-timeout 30
+```
+
+### OpenAPI 签名版本
+
+CLI 支持 OpenAPI 签名 V4。可通过 `--cli-sign-version`、Profile 的 `signature_version` 或环境变量 `ALIBABA_CLOUD_SIGNATURE_VERSION` 选择签名版本。
+
+FNF 使用该产品要求的旧版签名。通过 SDK 的 SSE 客户端调用 POP 流式接口时，请使用默认签名。
 
 | 值 | 行为 |
 | --- | --- |
@@ -447,7 +468,7 @@ Saving profile[uri] ...Done.
 单次命令开启：
 
 ```sh
-aliyun ecs describe-instances --cli-sign-version v4
+aliyun ecs describe-regions --cli-sign-version v4
 ```
 
 在 Profile 中设为默认（复用同一 flag）：

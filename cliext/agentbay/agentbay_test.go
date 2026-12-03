@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -267,7 +268,7 @@ func TestRun_Installed_NoVersionCheckWithinTTL(t *testing.T) {
 	}
 }
 
-func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
+func TestRun_InstalledPathSkipsUpdateCheck(t *testing.T) {
 	tmpDir := t.TempDir()
 	origConfig := getConfigurePathFunc
 	origGetLatest := getLatestAgentBayVersionFunc
@@ -295,7 +296,8 @@ func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
 	writeExecutable(t, filepath.Join(tmpDir, "agentbay"), "#!/bin/sh\n")
 	old := time.Now().Unix() - int64(VersionCheckTTL) - 10
 	_ = os.WriteFile(filepath.Join(tmpDir, ".agentbay_version_check"), []byte(fmt.Sprintf("%d", old)), 0644)
-	getLatestAgentBayVersionFunc = func() (string, error) { return "1.0.1", nil }
+	latestCalls := 0
+	getLatestAgentBayVersionFunc = func() (string, error) { latestCalls++; return "1.0.1", nil }
 	installCount := 0
 	downloadAndInstallFunc = func(url, dest, exe string) error {
 		installCount++
@@ -311,13 +313,19 @@ func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
 		return exec.Command("bash", "-c", "exit 0")
 	}
 
-	ctx, _, _ := newOriginCtx()
+	ctx, _, errOut := newOriginCtx()
 	c := NewContext(ctx)
 	if err := c.Run([]string{"agentbay", "image", "list"}); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if installCount != 1 {
-		t.Fatalf("expected install triggered, got %d", installCount)
+	if installCount != 0 {
+		t.Fatalf("installed path must not install, got %d installs", installCount)
+	}
+	if latestCalls != 0 {
+		t.Fatalf("installed path must not resolve remote versions, got %d calls", latestCalls)
+	}
+	if errOut.String() != "" {
+		t.Fatalf("installed path must stay silent, got %q", errOut.String())
 	}
 }
 
@@ -658,11 +666,11 @@ func TestGetLatestAgentBayVersion_ErrorPaths(t *testing.T) {
 }
 
 func TestGetLocalVersion_Success(t *testing.T) {
-	origExec := execCommandFunc
-	execCommandFunc = func(name string, args ...string) *exec.Cmd {
+	origExec, origExecContext := execCommandFunc, execCommandContextFunc
+	execCommandContextFunc = func(_ context.Context, name string, args ...string) *exec.Cmd {
 		return exec.Command("bash", "-c", "printf 'AgentBay CLI version 5.6.7\\nGit commit: abc\\nBuild date: today\\n'")
 	}
-	defer func() { execCommandFunc = origExec }()
+	defer func() { execCommandFunc, execCommandContextFunc = origExec, origExecContext }()
 	ctx, _, _ := newOriginCtx()
 	c := NewContext(ctx)
 	c.installed = true
@@ -682,18 +690,18 @@ func TestGetLocalVersionErrorPaths(t *testing.T) {
 		t.Fatalf("expected not installed error, got %v", err)
 	}
 
-	origExec := execCommandFunc
-	t.Cleanup(func() { execCommandFunc = origExec })
+	origExec, origExecContext := execCommandFunc, execCommandContextFunc
+	t.Cleanup(func() { execCommandFunc, execCommandContextFunc = origExec, origExecContext })
 	c.installed = true
 	c.execFilePath = "/any/path/agentbay"
-	execCommandFunc = func(name string, args ...string) *exec.Cmd {
+	execCommandContextFunc = func(_ context.Context, name string, args ...string) *exec.Cmd {
 		return exec.Command("bash", "-c", "exit 7")
 	}
 	if err := c.GetLocalVersion(); err == nil || !strings.Contains(err.Error(), "failed to execute") {
 		t.Fatalf("expected execute error, got %v", err)
 	}
 
-	execCommandFunc = func(name string, args ...string) *exec.Cmd {
+	execCommandContextFunc = func(_ context.Context, name string, args ...string) *exec.Cmd {
 		return exec.Command("bash", "-c", "printf 'bad version output\\n'")
 	}
 	if err := c.GetLocalVersion(); err == nil || !strings.Contains(err.Error(), "failed to parse version") {

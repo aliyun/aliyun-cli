@@ -178,6 +178,27 @@ func TestRestfulInvoker_Prepare(t *testing.T) {
 	assert.Equal(t, missing, invalidBodyFile.Path)
 }
 
+func TestRestfulDryRunInlineQueryBySignature(t *testing.T) {
+	for _, tc := range []struct {
+		version, wantPath string
+		wantQuery         map[string]string
+	}{
+		{"", "/agent/test?status", map[string]string{}},
+		{config.SignatureVersionV4, "/agent/test", map[string]string{"status": ""}},
+	} {
+		inv := &RestfulInvoker{
+			BasicInvoker: &BasicInvoker{request: legacyapi.NewRequest(), profile: &config.Profile{SignatureVersion: tc.version}},
+			path:         "/agent/test?status", method: "GET",
+		}
+		ctx := cli.NewCommandContext(new(bytes.Buffer), new(bytes.Buffer))
+		AddFlags(ctx.Flags())
+		ctx.SetUnknownFlags(cli.NewFlagSet())
+		require.NoError(t, inv.Prepare(ctx))
+		require.Equal(t, tc.wantPath, inv.request.PathPattern)
+		require.Equal(t, tc.wantQuery, inv.request.QueryParams)
+	}
+}
+
 func TestRestfulInvokerPrepareWildcardPath(t *testing.T) {
 	a := &RestfulInvoker{
 		BasicInvoker: &BasicInvoker{request: legacyapi.NewRequest()},

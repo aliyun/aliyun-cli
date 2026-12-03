@@ -32,6 +32,9 @@ func NewFlowcliCommand() *cli.Command {
 					// stdout/stderr. Propagate the exit code directly instead
 					// of returning an error (which would print "ERROR: ..."
 					// and force exit code 1).
+					// Surface any cached update notice before the direct exit; the
+					// subprocess already wrote its own output.
+					ctx.RenderUpdateNoticesTextOnly(ctx.Stderr())
 					cli.Exit(exitErr.Code)
 					return nil
 				}

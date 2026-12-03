@@ -59,7 +59,7 @@ type sparkLifecycleBody struct {
 func (b *sparkLifecycleBody) Close() error { b.closed = true; return nil }
 
 func TestSparkInstallDownloadsReplacesAndCachesVersions(t *testing.T) {
-	c, _, _ := sparkLifecycleContext(t)
+	c, _, stderr := sparkLifecycleContext(t)
 	t.Setenv(EnvDownloadBaseURL, "https://download.example.invalid/spark/")
 	originalLatest, originalGet := getLatestVersionFunc, httpGetFunc
 	t.Cleanup(func() { getLatestVersionFunc, httpGetFunc = originalLatest, originalGet })
@@ -86,17 +86,18 @@ func TestSparkInstallDownloadsReplacesAndCachesVersions(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "spark submit executable", string(installed))
 	require.NoError(t, os.WriteFile(filepath.Join(c.installDir, "previous-version-only"), []byte("old"), 0600))
+	require.Equal(t, 1, versionChecks)
+	require.Equal(t, 1, downloads)
 
-	latest = "1.18.0"
-	require.True(t, c.cacheStale())
-	require.NoError(t, c.ensureInstalledAndUpdated())
-	require.Equal(t, "1.18.0", c.readLocalVersion())
-	require.NoFileExists(t, filepath.Join(c.installDir, "previous-version-only"))
-	require.NoError(t, c.touchCache())
-	require.False(t, c.cacheStale())
-	require.NoError(t, c.ensureInstalledAndUpdated())
-	require.Equal(t, 2, versionChecks)
-	require.Equal(t, 2, downloads)
+	for range 2 {
+		latest = "1.18.0"
+		require.NoError(t, c.ensureInstalledAndUpdated())
+		require.Equal(t, "1.17.0", c.readLocalVersion())
+		require.Equal(t, 1, versionChecks, "installed path must not resolve remote versions")
+		require.Equal(t, 1, downloads, "installed path must not download")
+		require.FileExists(t, filepath.Join(c.installDir, "previous-version-only"))
+	}
+	require.Empty(t, stderr.String(), "installed path must stay silent")
 	for _, body := range bodies {
 		require.True(t, body.closed)
 	}
@@ -106,7 +107,7 @@ func TestSparkInstallDownloadsReplacesAndCachesVersions(t *testing.T) {
 	require.Equal(t, filepath.Base(c.installDir), entries[0].Name())
 }
 
-func TestSparkUpdateChecksRespectOverridesAndRecoverFromFailure(t *testing.T) {
+func TestSparkInstalledPathSkipsUpdateChecks(t *testing.T) {
 	c, _, stderr := sparkLifecycleContext(t)
 	originalLatest := getLatestVersionFunc
 	t.Cleanup(func() { getLatestVersionFunc = originalLatest })
@@ -117,31 +118,23 @@ func TestSparkUpdateChecksRespectOverridesAndRecoverFromFailure(t *testing.T) {
 	}
 	require.ErrorContains(t, c.ensureInstalledAndUpdated(), "resolve spark-submit tool version: version service unavailable")
 	require.False(t, c.installed)
+	require.Equal(t, 1, checks)
+
 	t.Setenv(EnvExecPath, filepath.Join(t.TempDir(), "external-spark-submit"))
 	require.NoError(t, c.ensureInstalledAndUpdated())
-	require.Equal(t, 1, checks)
+	require.Equal(t, 1, checks, "external EXEC_PATH must not resolve remote versions")
+
 	t.Setenv(EnvExecPath, "")
 	require.NoError(t, os.MkdirAll(filepath.Dir(c.execFilePath), 0755))
 	require.NoError(t, os.WriteFile(c.execFilePath, []byte("cached"), 0755))
 	c.initBasicInfo()
-	t.Setenv(EnvNoUpdateCheck, "1")
-	require.NoError(t, c.ensureInstalledAndUpdated())
-	require.Equal(t, 1, checks)
-	t.Setenv(EnvNoUpdateCheck, "")
-	require.NoError(t, c.ensureInstalledAndUpdated())
-	require.Equal(t, 2, checks)
-	require.Contains(t, stderr.String(), "update check failed: version service unavailable")
-	require.False(t, c.cacheStale(), "failed update checks should also refresh the check timestamp")
-
-	require.NoError(t, os.WriteFile(c.versionCachePath, []byte("invalid timestamp"), 0600))
-	require.True(t, c.cacheStale())
-	require.NoError(t, os.WriteFile(c.versionFilePath, []byte("1.18.0\n"), 0600))
-	getLatestVersionFunc = func(string) (string, error) { return "1.18.0", nil }
-	require.NoError(t, c.ensureInstalledAndUpdated())
-	require.Empty(t, c.versionRemote, "matching local version needs no installation")
-	require.NoError(t, os.Remove(c.versionCachePath))
-	require.NoError(t, os.Mkdir(c.versionCachePath, 0755))
-	require.True(t, c.cacheStale(), "an unreadable timestamp must trigger a fresh check")
+	require.True(t, c.installed)
+	for _, env := range []string{"1", ""} {
+		t.Setenv(EnvNoUpdateCheck, env)
+		require.NoError(t, c.ensureInstalledAndUpdated())
+		require.Equal(t, 1, checks, "installed path must not resolve remote versions")
+	}
+	require.Empty(t, stderr.String(), "installed path must stay silent")
 }
 
 type sparkInterruptedDownload struct{}

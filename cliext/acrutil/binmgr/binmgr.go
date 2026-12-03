@@ -66,23 +66,36 @@ func needsUpdate(local, remote string) bool {
 	if local == remote {
 		return false
 	}
-	if local == "" {
+	cmp, comparable := CompareVersions(local, remote)
+	if !comparable {
 		return true
+	}
+	return cmp < 0
+}
+
+// CompareVersions orders {VERSION}-{COMMIT} builds for the shared update
+// check. The version part decides the order, and a different commit for the
+// same version still means a newer build is published. Unparseable values stay
+// unordered so callers report an unknown state instead of "up to date".
+func CompareVersions(local, remote string) (int, bool) {
+	if local == "" || remote == "" {
+		return 0, false
+	}
+	if local == remote {
+		return 0, true
 	}
 	localVer, localCommit, localOK := parseVersionParts(local)
 	remoteVer, remoteCommit, remoteOK := parseVersionParts(remote)
 	if !localOK || !remoteOK {
-		return true
+		return 0, false
 	}
-	cmp := semver.Compare(localVer, remoteVer)
-	if cmp < 0 {
-		return true
+	if cmp := semver.Compare(localVer, remoteVer); cmp != 0 {
+		return cmp, true
 	}
-	if cmp > 0 {
-		return false
+	if localCommit == remoteCommit {
+		return 0, true
 	}
-	// 同版本，比较 commit
-	return localCommit != remoteCommit
+	return -1, true
 }
 
 // VersionCheckTTL is the throttle interval between remote version checks.
@@ -244,33 +257,25 @@ func (m *Manager) EnsureInstalledAndUpdated(ctx context.Context) error {
 		return nil
 	}
 
-	if !m.NeedCheckVersion() {
-		return nil
-	}
+	return nil
+}
 
-	// Stamp the cache time before returning regardless of which branch we
-	// take below — a failed check that doesn't stamp the cache forces every
-	// subsequent CLI invocation to repeat the network round-trip.
-	defer func() { m.warnIfError("update version cache time", m.UpdateCheckCacheTime()) }()
-
+// Upgrade installs the latest release of the managed binary regardless of the
+// local version. It backs `aliyun extension update --name acrutil`.
+func (m *Manager) Upgrade() error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 	latest, err := m.getLatestVersionFn(ctx, m.cfg.BaseURL)
 	if err != nil {
-		fmt.Fprintf(m.originCtx.Stderr(),
-			"Warning: failed to check for %s updates: %v\n", m.cfg.Name, err)
-		return nil
+		return fmt.Errorf("failed to resolve the latest %s version: %v", m.cfg.Name, err)
 	}
 	m.versionRemote = latest
-
-	if err := m.GetLocalVersion(); err != nil {
-		fmt.Fprintf(m.originCtx.Stderr(),
-			"Warning: failed to read local %s version: %v\n", m.cfg.Name, err)
+	if err := m.Install(ctx); err != nil {
+		return err
 	}
-	if needsUpdate(m.versionLocal, m.versionRemote) {
-		if err := m.Install(ctx); err != nil {
-			fmt.Fprintf(m.originCtx.Stderr(),
-				"Warning: failed to update %s to %s: %v\n", m.cfg.Name, m.versionRemote, err)
-		}
-	}
+	m.installed = true
+	m.warnIfError("update version cache time", m.UpdateCheckCacheTime())
+	fmt.Fprintf(m.originCtx.Stdout(), "%s updated to %s.\n", m.cfg.Name, latest)
 	return nil
 }
 

@@ -207,5 +207,5 @@ func TestCompareUpdatesHandlesUncomparableAndPrereleaseVersions(t *testing.T) {
 	local := &LocalManifest{Plugins: map[string]LocalPlugin{name: {Version: "1.0.0"}}}
 	index := &Index{Plugins: []PluginInfo{{Name: name, Versions: map[string]VersionInfo{"2.0.0": {Platforms: map[string]PlatformInfo{PluginPlatformAny: {}}}}}}}
 	report := CompareUpdates(local, index, "3.5.3")
-	require.Equal(t, `aliyun plugin update --name 'plugin with '"'"'quotes'"'"''`, report.Plugins[0].Command)
+	require.Equal(t, `aliyun extension update --name 'plugin with '"'"'quotes'"'"''`, report.Plugins[0].Command)
 }

@@ -15,6 +15,7 @@
 package runtime
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/aliyun/aliyun-openapi-runtime/meta"
@@ -35,7 +36,7 @@ func TestEncodePathGoPluginParity(t *testing.T) {
 		{name: "colon", path: "/things/a:b", want: "/things/a%3Ab"},
 		{name: "asterisk and tilde", path: "/things/a*b~c", want: "/things/a%2Ab~c"},
 		{name: "slash remains a separator", path: "/things/a/b", want: "/things/a/b"},
-		{name: "query suffix remains unchanged", path: "/things/a b?next=x y", want: "/things/a%20b?next=x y"},
+		{name: "question mark in path data", path: "/things/a?b", want: "/things/a%3Fb"},
 	}
 
 	for _, tt := range tests {
@@ -70,22 +71,62 @@ func TestAssembleEncodesPathAfterSubstitution(t *testing.T) {
 	}
 }
 
-func TestAssemblePreservesInlineQuerySuffix(t *testing.T) {
+func TestAssembleSeparatesRouteQueryFromPathArguments(t *testing.T) {
 	api := &meta.API{
-		Name:    "GetAgentStatus",
-		Version: "2024-06-26",
-		Method:  "GET",
-		Style:   meta.StyleROA,
-		URL:     "/agent/{agentName}?status",
+		Name: "GetAgentStatus", Method: "GET", Style: meta.StyleROA,
+		URL: "/agent/{agentName}?status",
 		Parameters: []meta.Parameter{
-			{Name: "agent_name", RawName: "agentName", Type: meta.TypeString, Position: meta.PosPath, Required: true},
+			{RawName: "agentName", Name: "agent_name", Type: meta.TypeString, Position: meta.PosPath},
 		},
 	}
-	req, err := Assemble(&ExecContext{API: api, Args: map[string]any{"agentName": "test_agent_name"}})
-	if err != nil {
-		t.Fatalf("Assemble: %v", err)
+	for _, tc := range []struct{ name, wantPath string }{
+		{"test_agent_name", "/agent/test_agent_name"},
+		{"a?b#c", "/agent/a%3Fb%23c"},
+		{"测试 agent", "/agent/%E6%B5%8B%E8%AF%95%20agent"},
+	} {
+		ec := &ExecContext{API: api, SignatureVersion: SignatureVersionV4, Args: map[string]any{"agentName": tc.name}, ExtraQuery: map[string]string{"page": "2"}}
+		req, err := Assemble(ec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantQuery := map[string]string{"status": "", "page": "2"}
+		if req.Pathname != tc.wantPath || !reflect.DeepEqual(req.Query, wantQuery) {
+			t.Errorf("%q: got path %q and query %v", tc.name, req.Pathname, req.Query)
+		}
 	}
-	if want := "/agent/test_agent_name?status"; req.Pathname != want {
-		t.Fatalf("pathname = %q, want %q", req.Pathname, want)
+}
+
+func TestAssembleQueryPlaceholder(t *testing.T) {
+	api := &meta.API{URL: "/agent/status?filter={name}", Style: meta.StyleROA,
+		Parameters: []meta.Parameter{{Name: "name", RawName: "name", Type: meta.TypeString, Position: meta.PosPath}}}
+	req, err := Assemble(&ExecContext{API: api, SignatureVersion: SignatureVersionV4, Args: map[string]any{"name": "a&b+1"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Query) != 1 || req.Query["filter"] != "a&b+1" {
+		t.Fatalf("query %v", req.Query)
+	}
+}
+
+func TestAssembleRejectsCompositeRouteArgument(t *testing.T) {
+	for _, route := range []string{"/agents/{name}", "/agents?filter={name}"} {
+		api := &meta.API{URL: route, Style: meta.StyleROA, Parameters: []meta.Parameter{
+			{Name: "name", RawName: "name", Position: meta.PosBody, Type: meta.TypeObject},
+		}}
+		_, err := Assemble(&ExecContext{API: api, Args: map[string]any{"name": map[string]any{"id": 7}}})
+		if err == nil {
+			t.Errorf("accepted an object for the scalar placeholder in %q", route)
+		}
+	}
+}
+
+func TestAssembleKeepsSLSGatewayQuerySyntax(t *testing.T) {
+	api := &meta.API{ProductCode: "Sls", Style: meta.StyleROA, URL: "/logs?flag&empty=&type=log"}
+	req, err := Assemble(&ExecContext{API: api, SignatureVersion: SignatureVersionV4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Pathname != api.URL || len(req.Query) != 0 {
+		t.Fatalf("SLS gateway input: path %q, query %v", req.Pathname, req.Query)
 	}
 }

@@ -177,20 +177,31 @@ func (c *Context) EnsureInstalledAndUpdated() error {
 		return c.downloadAndInstall(latest)
 	}
 
-	if !c.cacheStale() {
-		return nil
+	return nil
+}
+
+// Upgrade installs the latest maxc release. It backs
+// `aliyun extension update --name maxc`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	c.InitBasicInfo()
+	c.CheckOsTypeAndArch()
+	if !c.osSupport {
+		return fmt.Errorf("your os type %s and arch %s is not supported", c.osType, c.osArch)
+	}
+	if os.Getenv("ALIBABA_CLOUD_MAXC_EXEC_PATH") != "" {
+		return fmt.Errorf("maxc is managed externally via ALIBABA_CLOUD_MAXC_EXEC_PATH; unset it to let `aliyun extension update` manage the binary")
 	}
 	latest, err := getLatestVersionFunc(c)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "maxc: update check failed: %v\n", err)
-		_ = c.touchCache()
-		return nil
+		return err
+	}
+	if err := c.downloadAndInstall(latest); err != nil {
+		return err
 	}
 	_ = c.touchCache()
-	if latest == c.readLocalVersion() {
-		return nil
-	}
-	return c.downloadAndInstall(latest)
+	fmt.Fprintf(ctx.Stdout(), "maxc updated to %s.\n", latest)
+	return nil
 }
 
 func (c *Context) downloadAndInstall(version string) error {

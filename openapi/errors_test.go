@@ -308,6 +308,29 @@ func TestInvalidApiError_GetSuggestions_PrefixFallbackWithOverflow(t *testing.T)
 	assert.Equal(t, "... and 2 more, run `aliyun ecs --help-search Des`", results[5])
 }
 
+func TestInvalidApiError_GetSuggestions_PinnedVersionOverflowKeepsVersion(t *testing.T) {
+	apiNames := []string{
+		"DescribeA", "DescribeB", "DescribeC", "DescribeD", "DescribeE", "DescribeF", "DescribeG",
+	}
+	err := &InvalidApiError{
+		Name:    "Des",
+		Version: "2022-09-30",
+		product: &meta.Product{Code: "ecs", Version: "2022-09-30", ApiNames: apiNames},
+	}
+	results := err.GetSuggestions()
+	assert.Equal(t, 6, len(results))
+	assert.Equal(t, apiNames[:5], results[:5])
+	// The overflow hint must keep the pinned version instead of pointing at
+	// the product-default API list.
+	assert.Equal(t, "... and 2 more, run `aliyun ecs --version 2022-09-30 --help-search Des`", results[5])
+	for _, result := range results[:5] {
+		assert.NotContains(t, result, "--help-search")
+	}
+	// A version that cannot be rendered as one shell token yields no recovery
+	// command at all rather than a command splitting into extra arguments.
+	assert.Empty(t, apiRecoveryCommandForVersion("Des", "ecs", "2022 09 30", apiNames))
+}
+
 func TestInvalidApiError_GetSuggestions_TypoStillPrefersEditDistance(t *testing.T) {
 	err := &InvalidApiError{
 		Name: "GetCallerIdentit",

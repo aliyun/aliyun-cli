@@ -214,18 +214,18 @@ func TestSubstitutePathTemplateArgsRequiresExactRawName(t *testing.T) {
 	args := map[string]any{"cluster_id": "c-123"}
 
 	for _, template := range []string{"/clusters/{cluster_id}", "/clusters/[cluster_id]"} {
-		got, err := substitutePathTemplateArgs(template, api, args)
+		got, err := substituteRouteArgs(template, api, args, nil)
 		if err != nil {
-			t.Fatalf("substitutePathTemplateArgs(%q): %v", template, err)
+			t.Fatalf("substituteRouteArgs(%q): %v", template, err)
 		}
 		if want := "/clusters/c-123"; got != want {
-			t.Errorf("exact RawName: substitutePathTemplateArgs(%q) = %q, want %q", template, got, want)
+			t.Errorf("exact RawName: substituteRouteArgs(%q) = %q, want %q", template, got, want)
 		}
 	}
 	for _, template := range []string{"/clusters/{ClusterId}", "/clusters/{clusterId}"} {
-		got, err := substitutePathTemplateArgs(template, api, args)
+		got, err := substituteRouteArgs(template, api, args, nil)
 		if err != nil {
-			t.Fatalf("substitutePathTemplateArgs(%q): %v", template, err)
+			t.Fatalf("substituteRouteArgs(%q): %v", template, err)
 		}
 		if got != template {
 			t.Errorf("non-RawName placeholder must remain unchanged: got %q, want %q", got, template)
@@ -237,10 +237,11 @@ func TestSubstitutePathTemplateArgsRejectsCompositeValue(t *testing.T) {
 	api := &meta.API{Parameters: []meta.Parameter{{
 		Name: "cluster_ids", RawName: "ClusterIds", Type: meta.TypeArray, Position: meta.PosBody,
 	}}}
-	_, err := substitutePathTemplateArgs(
+	_, err := substituteRouteArgs(
 		"/clusters/{ClusterIds}",
 		api,
 		map[string]any{"ClusterIds": []any{"c-1", "c-2"}},
+		nil,
 	)
 	if err == nil {
 		t.Fatal("expected composite path value error")
@@ -765,12 +766,14 @@ func TestPrepareCallAndResponseConversion(t *testing.T) {
 	}
 
 	headerValue := "value"
+	gatewayBody := `{"id":9007199254740993}`
 	responses := []struct {
 		raw      map[string]any
 		wantBody string
 	}{
 		{map[string]any{"statusCode": 200, "headers": map[string]*string{"X-Test": &headerValue, "Nil": nil}, "body": `{"id":9007199254740993}`}, `{"id":9007199254740993}`},
 		{map[string]any{"statusCode": int64(201), "body": []byte("bytes")}, "bytes"},
+		{map[string]any{"statusCode": 200, "body": &gatewayBody}, gatewayBody},
 		{map[string]any{"statusCode": float64(202), "body": map[string]any{"ok": true}}, `{"ok":true}`},
 		{map[string]any{"statusCode": json.Number("203")}, ""},
 		{map[string]any{"statusCode": json.Number("bad"), "body": make(chan int)}, ""},

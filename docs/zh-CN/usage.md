@@ -352,6 +352,15 @@ aliyun configure safety-policy enable
 
 规则按顺序检查，第一条匹配的规则生效；未匹配的命令允许执行。`ecs:Delete*` 这样的通配符可以通过共同前缀覆盖上述两种写法，但不会自动识别所有具有破坏性效果的 API。REST 方法与路径采用 `product:METHOD/path`（如 `cs:DELETE/clusters`），`cs:DELETE/*` 匹配路径以 `/` 开头的 DELETE 命令；插件子命令层级以 `:` 分隔（如 `fc:function:create`）。按需分别配置 API 名称、方法与路径、插件命令等形式。云端授权仍由服务端与 RAM 权限控制。
 
+规则动作包括 `allow`、`deny` 和 `confirm`，其中 `confirm` 会在命令执行前请求本地确认。如果需要在一项较宽的限制中为特定命令设置例外，应把 `allow` 规则放在较宽规则之前：
+
+```sh
+aliyun configure safety-policy add --pattern 'ecs:DescribeInstances' --action allow
+aliyun configure safety-policy add --pattern 'ecs:*' --action deny
+```
+
+顺序仍然决定结果：`add` 会把新规则追加到列表末尾，更新已有 pattern 时保留原位置。如果宽泛规则已经存在，应先添加精确的 `allow` 规则，或先 `remove` 再 `add` 宽泛规则，使其排在例外规则之后。
+
 内置扩展（如 `saectl`、`ossutil`、`acrutil`、`spark-submit`）也在分发前检查策略，早于扩展的安装、凭据解析和执行。命令标识以 `:` 连接位置参数，例如 `saectl:restore`、`acrutil:diagnosis:restore`；`*restore*` 可匹配这些写法。宿主配置选项不参与匹配；扩展未知选项后的非选项参数会保留，因此需要覆盖额外参数时应使用通配符。不带扩展参数、单独的 `help`/`--help`/`-h` 或 `version`/`--version` 不触发检查；其他调用即使包含 `--help` 也会检查，避免把选项值误当成帮助请求而绕过策略。
 
 ## 面向 Agent 的优化与 AI mode

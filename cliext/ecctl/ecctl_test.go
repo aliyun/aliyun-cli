@@ -245,7 +245,7 @@ func TestRun_Installed_NoVersionCheckWithinTTL(t *testing.T) {
 	}
 }
 
-func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
+func TestRun_InstalledPathSkipsUpdateCheck(t *testing.T) {
 	setupTestHome(t)
 	t.Setenv("ALIBABA_CLOUD_ECCTL_NO_UPDATE_CHECK", "0")
 	execPath := filepath.Join(config.GetConfigPath(), "ecctl")
@@ -257,37 +257,39 @@ func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(config.GetConfigPath(), ".ecctl_version_check"), []byte(fmt.Sprintf("%d", old)), 0o644)
 	_ = os.WriteFile(filepath.Join(config.GetConfigPath(), ".ecctl_version"), []byte("0.0.0"), 0o644)
 
-	extractCount := 0
+	extractCount, latestCalls := 0, 0
 	origExtract := downloadAndExtractFunc
 	origGetVersion := getLatestEcctlVersionFunc
 	downloadAndExtractFunc = func(url, destArchive, exe string) error {
 		extractCount++
 		return nil
 	}
-	getLatestEcctlVersionFunc = func() (string, error) { return "0.1.1", nil }
+	getLatestEcctlVersionFunc = func() (string, error) { latestCalls++; return "0.1.1", nil }
 	t.Cleanup(func() {
 		downloadAndExtractFunc = origExtract
 		getLatestEcctlVersionFunc = origGetVersion
 	})
 
-	ctx, _, _ := newOriginCtx()
+	ctx, _, errOut := newOriginCtx()
 	c := NewContext(ctx)
 	c.InitBasicInfo()
 	c.CheckOsTypeAndArch()
 	if !c.installed {
 		t.Fatal("expected installed")
 	}
-	if !c.NeedCheckVersion() {
-		t.Fatal("expected version check")
+	for range 2 {
+		if err := c.EnsureInstalledAndUpdated(); err != nil {
+			t.Fatalf("ensure: %v", err)
+		}
 	}
-	if err := c.GetLocalVersion(); err != nil || c.versionLocal != "0.0.0" {
-		t.Fatalf("local version: %v %q", err, c.versionLocal)
+	if extractCount != 0 {
+		t.Fatalf("installed path must not install, got %d extracts", extractCount)
 	}
-	if err := c.EnsureInstalledAndUpdated(); err != nil {
-		t.Fatalf("ensure: %v", err)
+	if latestCalls != 0 {
+		t.Fatalf("installed path must not resolve remote versions, got %d calls", latestCalls)
 	}
-	if extractCount != 1 {
-		t.Fatalf("expected extract once, got %d", extractCount)
+	if errOut.String() != "" {
+		t.Fatalf("installed path must stay silent, got %q", errOut.String())
 	}
 }
 
@@ -1509,7 +1511,7 @@ func TestExtractTarGz_SkipsSymlink(t *testing.T) {
 	}
 }
 
-func TestEnsureInstalledAndUpdated_GetLocalVersionErrorInstalls(t *testing.T) {
+func TestEnsureInstalledAndUpdated_IgnoresLocalVersionState(t *testing.T) {
 	setupTestHome(t)
 	execPath := filepath.Join(config.GetConfigPath(), "ecctl")
 	if runtime.GOOS == "windows" {
@@ -1519,26 +1521,30 @@ func TestEnsureInstalledAndUpdated_GetLocalVersionErrorInstalls(t *testing.T) {
 	old := time.Now().Unix() - int64(VersionCheckTTL) - 10
 	_ = os.WriteFile(filepath.Join(config.GetConfigPath(), ".ecctl_version_check"), []byte(fmt.Sprintf("%d", old)), 0o644)
 	_ = os.WriteFile(filepath.Join(config.GetConfigPath(), ".ecctl_version"), []byte("\n"), 0o644)
-	extractCount := 0
+	extractCount, latestCalls := 0, 0
 	origExtract := downloadAndExtractFunc
 	origGet := getLatestEcctlVersionFunc
 	downloadAndExtractFunc = func(url, destArchive, exe string) error { extractCount++; return nil }
-	getLatestEcctlVersionFunc = func() (string, error) { return "0.2.0", nil }
+	getLatestEcctlVersionFunc = func() (string, error) { latestCalls++; return "0.2.0", nil }
 	t.Cleanup(func() {
 		downloadAndExtractFunc = origExtract
 		getLatestEcctlVersionFunc = origGet
 	})
-	ctx, _, _ := newOriginCtx()
+	ctx, _, errOut := newOriginCtx()
 	c := NewContext(ctx)
 	c.InitBasicInfo()
 	c.CheckOsTypeAndArch()
 	if err := c.EnsureInstalledAndUpdated(); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	if extractCount != 1 {
-		t.Fatalf("expected install on bad local version file, got %d", extractCount)
+	if extractCount != 0 || latestCalls != 0 {
+		t.Fatalf("installed path must not check or install, extracts=%d latest=%d", extractCount, latestCalls)
+	}
+	if errOut.String() != "" {
+		t.Fatalf("installed path must stay silent, got %q", errOut.String())
 	}
 }
+
 func TestDownloadAndExtract_RemoveExistingExeError(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("tar")

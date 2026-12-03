@@ -75,7 +75,7 @@ func Main(args []string) {
 	stderr := newStderrWriter()
 	if len(args) > 0 && args[0] == updatecheck.WorkerCommand {
 		// Return directly: internal work must not invoke stale exit observers.
-		_ = updatecheck.RunWorker(args[1:])
+		_ = updatecheck.RunWorker(args[1:], cliext.ExtensionSpecs())
 		return
 	}
 
@@ -129,7 +129,7 @@ func Main(args []string) {
 	cli.SetBeforeExit(telemetry.EndWithExitCode)
 	plugin.SetBeforePluginExit(telemetry.EndWithExitCode)
 	configDir := config.GetConfigPath()
-	updatecheck.Begin(configDir, ctx, args)
+	updatecheck.Begin(configDir, ctx, args, cliext.ExtensionSpecs())
 	telemetry.Begin(telemetry.BeginInput{
 		ConfigDir:   configDir,
 		Context:     ctx,
@@ -259,10 +259,14 @@ func newRootCommand(profile config.Profile, stdout io.Writer) *cli.Command {
 	addExtension(iact3.NewIact3Command())
 	// rostran command
 	addExtension(rostran.NewRostranCommand())
+	// extension command (explicit extension updates)
+	rootCmd.AddSubCommand(cliext.NewExtensionCommand())
 	// plugin command
 	rootCmd.AddSubCommand(plugin.NewPluginCommand())
 	// upgrade command
-	rootCmd.AddSubCommand(upgrade.NewUpgradeCommand(func(ctx *cli.Context) error { return updatecheck.RunCheck(config.GetConfigPath(), ctx) }))
+	rootCmd.AddSubCommand(upgrade.NewUpgradeCommand(func(ctx *cli.Context) error {
+		return updatecheck.RunCheck(config.GetConfigPath(), ctx, cliext.ExtensionSpecs())
+	}))
 	// mock command
 	rootCmd.AddSubCommand(mock.NewMockCommand(config.GetConfigPath))
 	commando.SetRootHelpSpecs(rootCommandHelpSpecs, rootFlagHelpSpecs)
@@ -409,6 +413,7 @@ func prepareUtilityCommand(command *cli.Command, canonical bool) {
 
 var rootCommandHelpSpecs = []openapi.RootCommandSpec{
 	{Path: []string{"configure"}, Group: openapi.RootGroupCore},
+	{Path: []string{"extension"}, Group: openapi.RootGroupCore},
 	{Path: []string{"plugin"}, Group: openapi.RootGroupCore},
 	{Path: []string{"upgrade"}, Group: openapi.RootGroupCore},
 	{Path: []string{"version"}, Group: openapi.RootGroupCore},

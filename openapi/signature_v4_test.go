@@ -86,45 +86,25 @@ func TestGetOpenapiClientSignatureV4FromCliSignVersionFlag(t *testing.T) {
 	assert.NotNil(t, client.Spi)
 }
 
-func TestProcessInvokeRejectsSignatureV4ForPascalCase(t *testing.T) {
-	require.NoError(t, os.Unsetenv(config.EnvSignatureVersion))
-	stdout := new(bytes.Buffer)
-	stderr := new(bytes.Buffer)
-	ctx := cli.NewCommandContext(stdout, stderr)
+func TestProcessInvokeSignsPascalCaseWithV4(t *testing.T) {
+	c, ctx, stdout, _ := newTestCommandoForResponse(t, "0")
+	ctx.SetUnknownFlags(cli.NewFlagSet())
 	config.AddFlags(ctx.Flags())
-	c := &Commando{profile: config.Profile{
-		Mode:             config.AK,
-		AccessKeyId:      "id",
-		AccessKeySecret:  "secret",
-		RegionId:         "cn-hangzhou",
-		SignatureVersion: config.SignatureVersionV4,
-	}}
-	err := c.processInvoke(ctx, "ecs", "DescribeInstances", "")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "signature version v4 is not supported for PascalCase")
-	assert.NotContains(t, err.Error(), "init client")
-}
-
-func TestProcessInvokeRejectsSignatureV4FromCliSignVersionFlag(t *testing.T) {
-	require.NoError(t, os.Unsetenv(config.EnvSignatureVersion))
-	stdout := new(bytes.Buffer)
-	stderr := new(bytes.Buffer)
-	ctx := cli.NewCommandContext(stdout, stderr)
-	config.AddFlags(ctx.Flags())
+	DryRunFlag(ctx.Flags()).SetAssigned(true)
 	f := config.CliSignVersionFlag(ctx.Flags())
-	require.NotNil(t, f)
 	f.SetAssigned(true)
 	f.SetValue("v4")
-	c := &Commando{profile: config.Profile{
+	c.profile = config.Profile{
 		Mode:            config.AK,
 		AccessKeyId:     "id",
 		AccessKeySecret: "secret",
 		RegionId:        "cn-hangzhou",
-	}}
+		Endpoint:        "ecs.cn-hangzhou.aliyuncs.com",
+	}
 	c.profile.OverwriteWithFlags(ctx)
-	err := c.processInvoke(ctx, "ecs", "DescribeInstances", "")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "signature version v4 is not supported for PascalCase")
+	require.NoError(t, c.processInvoke(ctx, "ecs", "DescribeRegions", ""))
+	assert.Contains(t, stdout.String(), "ACS4-HMAC-SHA256 Credential=id/")
+	assert.Contains(t, stdout.String(), "/cn-hangzhou/Ecs/aliyun_v4_request")
 }
 
 func TestGetOpenapiClientSlsUsesSignatureV4(t *testing.T) {

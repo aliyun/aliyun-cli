@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	popgateway "github.com/alibabacloud-go/alibabacloud-gateway-pop/client"
 	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
 	openapiutil "github.com/alibabacloud-go/darabonba-openapi/v2/utils"
 	"github.com/alibabacloud-go/tea/dara"
@@ -30,6 +31,7 @@ import (
 type Client struct {
 	Region, AccessKeyID, AccessKeySecret, SecurityToken string
 	UseSTSCredential                                    bool
+	UseSignatureV4                                      bool
 	RetryCount                                          int
 	ExtraUserAgent                                      string
 	readTimeout, connectTimeout                         time.Duration
@@ -84,9 +86,24 @@ func (c *Client) Preview(r *Request) error {
 	return err
 }
 
-func (c *Client) send(r *Request, preview bool) (*Response, error) {
-	if r.Domain == "" {
+func (c *Client) send(original *Request, preview bool) (*Response, error) {
+	if original.Domain == "" {
 		return nil, NewClientError("SDK.CanNotResolveEndpoint", "Can not resolve endpoint, please check your accessKey with secret, and read the user guide", nil)
+	}
+	r := original
+	var path string
+	if c.UseSignatureV4 {
+		var err error
+		r, err = original.SplitPathQuery()
+		if err != nil {
+			return nil, err
+		}
+		path, err = r.escapedPath()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		path = r.path()
 	}
 	readTimeout, connectTimeout := c.timeouts(r)
 	transport := c.transport
@@ -107,7 +124,15 @@ func (c *Client) send(r *Request, preview bool) (*Response, error) {
 		capture := &wireCall{client: c, request: r, http: &http.Client{Transport: transport, Timeout: readTimeout}, preview: preview}
 		conf := &openapi.Config{AccessKeyId: dara.String(c.AccessKeyID), AccessKeySecret: dara.String(c.AccessKeySecret),
 			SecurityToken: dara.String(c.SecurityToken), Endpoint: dara.String(endpoint(r)), RegionId: dara.String(c.Region),
-			SignatureAlgorithm: dara.String("v2"), HttpClient: capture}
+			HttpClient: capture}
+		if c.UseSignatureV4 {
+			conf.SignatureVersion = dara.String("v4")
+			if r.RegionId != "" {
+				conf.RegionId = dara.String(r.RegionId)
+			}
+		} else {
+			conf.SignatureAlgorithm = dara.String("v2")
+		}
 		sdk, err := openapi.NewClient(conf)
 		if err != nil {
 			return nil, err
@@ -125,22 +150,29 @@ func (c *Client) send(r *Request, preview bool) (*Response, error) {
 					query["RegionId"] = r.RegionId
 				}
 			}
-			query["SignatureType"] = ""
-		}
-		params := &openapi.Params{Action: dara.String(r.ApiName), Version: dara.String(r.Version), Protocol: dara.String(protocol(r)),
-			Method: dara.String(r.Method), AuthType: dara.String("AK"), Style: dara.String(r.GetStyle()), Pathname: dara.String(r.path()),
-			ReqBodyType: dara.String("json"), BodyType: dara.String("string")}
-		req := &openapi.OpenApiRequest{Query: pointers(query), Headers: pointers(r.Headers)}
-		// Host overrides affect the HTTP Host header, never the dial endpoint.
-		for key := range req.Headers {
-			if strings.EqualFold(key, "host") {
-				delete(req.Headers, key)
+			if !c.UseSignatureV4 {
+				query["SignatureType"] = ""
 			}
 		}
-		// ROA raw bodies are supplied by wireCall after SDK construction; the
-		// V2 legacy ROA serializer cannot represent arbitrary bytes unchanged.
-		if r.GetStyle() == "RPC" {
-			req.Body = r.FormParams
+		params := &openapi.Params{Action: dara.String(r.ApiName), Version: dara.String(r.Version), Protocol: dara.String(protocol(r)),
+			Method: dara.String(r.Method), AuthType: dara.String("AK"), Style: dara.String(r.GetStyle()), Pathname: dara.String(path),
+			ReqBodyType: dara.String("json"), BodyType: dara.String("string")}
+		req := &openapi.OpenApiRequest{Query: pointers(query)}
+		if c.UseSignatureV4 {
+			if err := c.prepareV4(sdk, r, params, req); err != nil {
+				return nil, err
+			}
+		} else {
+			req.Headers = pointers(r.Headers)
+			// The legacy transport applies Host overrides and raw ROA bodies.
+			for key := range req.Headers {
+				if strings.EqualFold(key, "host") {
+					delete(req.Headers, key)
+				}
+			}
+			if r.GetStyle() == "RPC" {
+				req.Body = r.FormParams
+			}
 		}
 		// The HTTP extension owns proxy selection. Prevent Tea from parsing a
 		// second proxy policy, including during entirely offline previews.
@@ -173,6 +205,9 @@ func (c *Client) send(r *Request, preview bool) (*Response, error) {
 			return nil, sdkErr
 		}
 		resp := capture.response
+		if preview {
+			original.signedText = r.signedText
+		}
 		if resp.StatusCode >= 500 && attempt < maxRetries {
 			continue
 		}
@@ -184,6 +219,32 @@ func (c *Client) send(r *Request, preview bool) (*Response, error) {
 		}
 		return resp, nil
 	}
+}
+
+// prepareV4 gives the POP gateway the final headers and payload before signing.
+// PascalCase parameters have already been flattened and serialized by the CLI.
+func (c *Client) prepareV4(sdk *openapi.Client, r *Request, params *openapi.Params, req *openapi.OpenApiRequest) error {
+	gateway, err := popgateway.NewClient()
+	if err != nil {
+		return err
+	}
+	sdk.ProductId = dara.String(r.Product)
+	req.Headers = make(map[string]*string, len(r.Headers)+1)
+	for k, v := range r.Headers {
+		req.Headers[strings.ToLower(k)] = dara.String(v)
+	}
+	if dara.StringValue(req.Headers["host"]) == "" {
+		delete(req.Headers, "host")
+	}
+	req.Headers["user-agent"] = dara.String(c.agent())
+	params.ReqBodyType = dara.String("byte")
+	if len(r.FormParams) > 0 {
+		req.Body = []byte(encode(r.FormParams))
+		req.Headers["content-type"] = dara.String("application/x-www-form-urlencoded")
+	} else if len(r.Content) > 0 {
+		req.Body = r.Content
+	}
+	return sdk.SetGatewayClient(gateway)
 }
 
 // StreamSSE sends r on the same legacy channel with the current v3 (ACS3)
@@ -339,6 +400,12 @@ type wireCall struct {
 // the SDK's JSON-only error parser or single-value header conversion.
 func (w *wireCall) Call(h *http.Request, _ *http.Transport) (*http.Response, error) {
 	r, c := w.request, w.client
+	if c.UseSignatureV4 {
+		// Tea builds the URL from the signed Host. Keep a custom Host on the
+		// wire while dialing the endpoint selected by the CLI.
+		h.URL.Host = endpoint(r)
+		return w.roundTrip(h)
+	}
 	// Rebuild from CLI headers to avoid case-variant duplicates introduced by
 	// SDK defaults (Go's Header map itself permits duplicates with different case).
 	provider := "static_ak"
@@ -427,6 +494,10 @@ func (w *wireCall) Call(h *http.Request, _ *http.Transport) (*http.Response, err
 		canonical := strings.NewReplacer("+", "%20", "*", "%2A", "%7E", "~").Replace(encodeStrings(params))
 		w.stringToSign = r.Method + "&%2F&" + url.QueryEscape(canonical)
 	}
+	return w.roundTrip(h)
+}
+
+func (w *wireCall) roundTrip(h *http.Request) (*http.Response, error) {
 	if w.preview {
 		w.savePreview(h)
 		w.response = &Response{StatusCode: 200, Headers: http.Header{}}

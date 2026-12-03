@@ -1125,12 +1125,15 @@ func TestEnsureInstalledAndUpdated_StaleCache_ChecksRemote(t *testing.T) {
 	if err := c.EnsureInstalledAndUpdated(); err != nil {
 		t.Fatalf("EnsureInstalledAndUpdated: %v", err)
 	}
-	if got := c.readLocalVersion(); got != "0.4.0" {
-		t.Errorf("expected upgrade to 0.4.0, got %q", got)
+	if got := c.readLocalVersion(); got != "0.3.0" {
+		t.Errorf("a check must not install: local version %q", got)
+	}
+	if b, _ := os.ReadFile(c.execFilePath); string(b) != "OLD" {
+		t.Errorf("installed binary must not be replaced by a check")
 	}
 }
 
-func TestEnsureInstalledAndUpdated_RemoteCheckFails_KeepsOldVersion(t *testing.T) {
+func TestEnsureInstalledAndUpdated_DoesNotCheckWhenInstalled(t *testing.T) {
 	c := withCtx(t, "linux-amd64")
 	if err := os.MkdirAll(c.installDir, 0o755); err != nil {
 		t.Fatal(err)
@@ -1148,22 +1151,27 @@ func TestEnsureInstalledAndUpdated_RemoteCheckFails_KeepsOldVersion(t *testing.T
 	ancient := time.Now().Add(-48 * time.Hour)
 	_ = os.Chtimes(c.versionCachePath, ancient, ancient)
 
+	calls := 0
 	withGetLatestStub(t, func(*Context) (string, error) {
-		return "", errors.New("network down")
+		calls++
+		return "9.9.9", nil
 	})
 
 	if err := c.EnsureInstalledAndUpdated(); err != nil {
-		t.Errorf("expected soft-fail (nil), got %v", err)
+		t.Errorf("installed path must not fail, got %v", err)
+	}
+	if calls != 0 {
+		t.Errorf("installed path must not resolve remote versions, got %d calls", calls)
 	}
 	if b, _ := os.ReadFile(c.execFilePath); string(b) != "OLD" {
-		t.Errorf("old exec was modified after soft-fail")
+		t.Errorf("old exec was modified")
 	}
 	fi, err := os.Stat(c.versionCachePath)
 	if err != nil {
 		t.Fatalf("cache file missing: %v", err)
 	}
-	if time.Since(fi.ModTime()) > time.Minute {
-		t.Errorf("cache mtime not refreshed; mtime=%v", fi.ModTime())
+	if time.Since(fi.ModTime()) < time.Hour {
+		t.Errorf("installed path must not touch the check cache; mtime=%v", fi.ModTime())
 	}
 }
 

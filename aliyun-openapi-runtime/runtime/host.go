@@ -47,7 +47,10 @@ type Host interface {
 }
 
 // Settings carries the profile-derived, non-secret runtime knobs the engine applies to a call.
-// Zero values mean "unset — use the SDK default".
+// Each zero value means "unset". For ReadTimeout and ConnectTimeout an unset value falls back to
+// the CLI built-in defaults (5s connect, 10s read). For non-SSE calls a positive API metadata
+// read timeout refines the 10s read default; SSE ignores metadata for the read timeout and bounds
+// only the connect and response-header wait, never the streamed body.
 type Settings struct {
 	ReadTimeout    time.Duration
 	ConnectTimeout time.Duration

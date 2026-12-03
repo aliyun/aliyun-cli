@@ -9,6 +9,20 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/i18n"
 )
 
+// Upgrade refreshes both managed binaries (acr-skill and acr-diagnosis). It
+// backs `aliyun extension update --name acrutil`.
+var (
+	skillUpgradeFn     = skill.Upgrade
+	diagnosisUpgradeFn = diagnosis.Upgrade
+)
+
+func Upgrade(ctx *cli.Context) error {
+	if err := skillUpgradeFn(ctx); err != nil {
+		return err
+	}
+	return diagnosisUpgradeFn(ctx)
+}
+
 func NewAcrutilCommand() *cli.Command {
 	cmd := &cli.Command{
 		Name:                   "acrutil",

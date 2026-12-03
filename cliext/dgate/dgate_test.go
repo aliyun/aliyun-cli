@@ -1,6 +1,7 @@
 package dgate
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/aliyun/aliyun-cli/v3/cli"
 )
 
 func TestRemoveParentFlagsKeepsDgateFlags(t *testing.T) {
@@ -173,5 +176,69 @@ func TestUpdateFailureDoesNotBlock(t *testing.T) {
 	}
 	if err := c.ensureInstalled(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// TestUpgradeRedactsDownloadURLCredentials drives the real updater against a
+// download base URL that carries a user name and password. Both the stderr
+// progress line and the returned error must keep only scheme, host and path.
+func TestUpgradeRedactsDownloadURLCredentials(t *testing.T) {
+	payload := []byte("#!/bin/sh\necho dgate\n")
+	for _, tc := range []struct {
+		name    string
+		status  int
+		wantErr bool
+	}{
+		{name: "success", status: http.StatusOK},
+		{name: "http 503", status: http.StatusServiceUnavailable, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/dgate/prd/latest.txt", func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte("0.6.22\n"))
+			})
+			mux.HandleFunc("/dgate/prd/0.6.22/dgate_linux_amd64", func(w http.ResponseWriter, r *http.Request) {
+				if tc.status != http.StatusOK {
+					w.WriteHeader(tc.status)
+					return
+				}
+				_, _ = w.Write(payload)
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			dir := t.TempDir()
+			t.Setenv(execPathEnv, "")
+			t.Setenv(downloadBaseEnv, strings.Replace(srv.URL, "http://", "http://qa-user:qa-secret@", 1)+"/dgate/prd")
+			prevPath := getConfigurePathFunc
+			getConfigurePathFunc = func() string { return dir }
+			defer func() { getConfigurePathFunc = prevPath }()
+			prevOS, prevArch := runtimeGOOSFunc, runtimeGOARCHFunc
+			runtimeGOOSFunc = func() string { return "linux" }
+			runtimeGOARCHFunc = func() string { return "amd64" }
+			defer func() {
+				runtimeGOOSFunc = prevOS
+				runtimeGOARCHFunc = prevArch
+			}()
+
+			var stdout, stderr bytes.Buffer
+			ctx := cli.NewCommandContext(&stdout, &stderr)
+			err := Upgrade(ctx)
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err != nil && (strings.Contains(err.Error(), "qa-user") || strings.Contains(err.Error(), "qa-secret")) {
+				t.Fatalf("error leaked credentials: %v", err)
+			}
+			for name, text := range map[string]string{"stdout": stdout.String(), "stderr": stderr.String()} {
+				if strings.Contains(text, "qa-user") || strings.Contains(text, "qa-secret") {
+					t.Fatalf("%s leaked credentials: %s", name, text)
+				}
+			}
+			want := "Installing dgate 0.6.22 from " + srv.URL + "/dgate/prd/0.6.22/dgate_linux_amd64 ..."
+			if !strings.Contains(stderr.String(), want) {
+				t.Fatalf("stderr missing redacted progress line %q: %s", want, stderr.String())
+			}
+		})
 	}
 }

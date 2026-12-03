@@ -2,6 +2,7 @@ package mseutil
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -139,7 +140,7 @@ func TestRun_NotInstalled_FreshInstallAndExecute(t *testing.T) {
 	execCommandFunc = func(name string, args ...string) *exec.Cmd {
 		return mockExecCommand()
 	}
-	getRemoteBinaryVersionFunc = func(url string) (string, error) { return "etag-fresh", nil }
+	getRemoteBinaryVersionFunc = func(_ context.Context, url string) (string, error) { return "etag-fresh", nil }
 	fixedNow := time.Unix(1700000000, 0)
 	timeNowFunc = func() time.Time { return fixedNow }
 	t.Cleanup(func() {
@@ -198,7 +199,7 @@ func TestRun_Installed_NoVersionCheckWithinTTL(t *testing.T) {
 	}
 }
 
-func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
+func TestRun_InstalledPathSkipsUpdateCheck(t *testing.T) {
 	home := setupTestHome(t)
 	prepareConfig(t, home, "en")
 
@@ -222,20 +223,27 @@ func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
 		return nil
 	}
 	execCommandFunc = func(name string, args ...string) *exec.Cmd { return mockExecCommand() }
-	getRemoteBinaryVersionFunc = func(url string) (string, error) { return "etag-new", nil }
+	latestCalls := 0
+	getRemoteBinaryVersionFunc = func(_ context.Context, url string) (string, error) { latestCalls++; return "etag-new", nil }
 	t.Cleanup(func() {
 		downloadBinaryFunc = origDownload
 		execCommandFunc = origExec
 		getRemoteBinaryVersionFunc = origGetVersion
 	})
 
-	ctx, _, _ := newOriginCtx()
+	ctx, _, errOut := newOriginCtx()
 	c := NewContext(ctx)
 	if err := c.Run([]string{"net", "help"}); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if downloadCount == 0 {
-		t.Fatalf("expected download triggered")
+	if downloadCount != 0 {
+		t.Fatalf("version check must not install without an explicit update, got %d downloads", downloadCount)
+	}
+	if latestCalls != 0 {
+		t.Fatalf("installed path must not resolve remote versions, got %d calls", latestCalls)
+	}
+	if errOut.String() != "" {
+		t.Fatalf("installed path must stay silent, got %q", errOut.String())
 	}
 }
 
@@ -606,7 +614,7 @@ func TestGetRemoteBinaryVersion_Success(t *testing.T) {
 		}, nil
 	}
 
-	ver, err := GetRemoteBinaryVersion("https://example.com/mseutil")
+	ver, err := GetRemoteBinaryVersion(context.Background(), "https://example.com/mseutil")
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -622,7 +630,7 @@ func TestGetRemoteBinaryVersion_NetworkError(t *testing.T) {
 		return nil, fmt.Errorf("network down")
 	}
 
-	_, err := GetRemoteBinaryVersion("https://example.com/mseutil")
+	_, err := GetRemoteBinaryVersion(context.Background(), "https://example.com/mseutil")
 	if err == nil || !strings.Contains(err.Error(), "network down") {
 		t.Fatalf("expected network error, got %v", err)
 	}
@@ -635,9 +643,29 @@ func TestGetRemoteBinaryVersion_Non200(t *testing.T) {
 		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(""))}, nil
 	}
 
-	_, err := GetRemoteBinaryVersion("https://example.com/mseutil")
+	_, err := GetRemoteBinaryVersion(context.Background(), "https://example.com/mseutil")
 	if err == nil || !strings.Contains(err.Error(), "status code 404") {
 		t.Fatalf("expected 404 error, got %v", err)
+	}
+}
+
+func TestGetRemoteBinaryVersionHonorsContext(t *testing.T) {
+	origHTTPDo := httpDoFunc
+	defer func() { httpDoFunc = origHTTPDo }()
+	type ctxKey struct{}
+	ctx := context.WithValue(context.Background(), ctxKey{}, "check")
+	httpDoFunc = func(req *http.Request) (*http.Response, error) {
+		if req.Context().Value(ctxKey{}) != "check" {
+			t.Fatal("the HEAD request must inherit the background check context")
+		}
+		header := make(http.Header)
+		header.Set("ETag", `"etag-ctx"`)
+		return &http.Response{StatusCode: 200, Header: header, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}
+
+	ver, err := GetRemoteBinaryVersion(ctx, "https://example.com/mseutil")
+	if err != nil || ver != "etag-ctx" {
+		t.Fatalf("version: %q %v", ver, err)
 	}
 }
 
@@ -713,5 +741,81 @@ func TestExecuteMseutil_Success(t *testing.T) {
 
 	if err := c.ExecuteMseutil([]string{"version"}); err != nil {
 		t.Fatalf("expected nil, got %v", err)
+	}
+}
+
+// TestInstallRedactsDownloadURLCredentials drives the real install path with a
+// download base URL that carries a user name and password. The stderr progress
+// line, the returned error and stdout must never contain them.
+func TestInstallRedactsDownloadURLCredentials(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		headStatus int
+		wantErr    bool
+	}{
+		{name: "success", status: http.StatusOK},
+		{name: "download http 503", status: http.StatusServiceUnavailable, wantErr: true},
+		{name: "version probe http 503", headStatus: http.StatusServiceUnavailable, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("/mseutil/linux/x86_64/mseutil", func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodHead {
+					if tc.headStatus != 0 {
+						w.WriteHeader(tc.headStatus)
+						return
+					}
+					w.Header().Set("ETag", `"build-1"`)
+					return
+				}
+				if tc.status != http.StatusOK {
+					w.WriteHeader(tc.status)
+					return
+				}
+				_, _ = w.Write([]byte("mse-binary"))
+			})
+			srv := httptest.NewServer(mux)
+			defer srv.Close()
+
+			dir := t.TempDir()
+			t.Setenv("ALIBABA_CLOUD_MSEUTIL_EXEC_PATH", "")
+			t.Setenv("ALIBABA_CLOUD_MSEUTIL_DOWNLOAD_BASE_URL",
+				strings.Replace(srv.URL, "http://", "http://qa-user:qa-secret@", 1)+"/mseutil")
+			prevPath := getConfigurePathFunc
+			getConfigurePathFunc = func() string { return dir }
+			defer func() { getConfigurePathFunc = prevPath }()
+			prevOS, prevArch := runtimeGOOSFunc, runtimeGOARCHFunc
+			runtimeGOOSFunc = func() string { return "linux" }
+			runtimeGOARCHFunc = func() string { return "amd64" }
+			defer func() {
+				runtimeGOOSFunc = prevOS
+				runtimeGOARCHFunc = prevArch
+			}()
+
+			ctx, stdout, stderr := newOriginCtx()
+			c := NewContext(ctx)
+			if err := c.InitializeAndValidatePlatform(); err != nil {
+				t.Fatal(err)
+			}
+			err := c.EnsureInstalledAndUpdated()
+			if tc.wantErr != (err != nil) {
+				t.Fatalf("err = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err != nil && (strings.Contains(err.Error(), "qa-user") || strings.Contains(err.Error(), "qa-secret")) {
+				t.Fatalf("error leaked credentials: %v", err)
+			}
+			for name, text := range map[string]string{"stdout": stdout.String(), "stderr": stderr.String()} {
+				if strings.Contains(text, "qa-user") || strings.Contains(text, "qa-secret") {
+					t.Fatalf("%s leaked credentials: %s", name, text)
+				}
+			}
+			if tc.headStatus == 0 {
+				want := "Installing mseutil from " + srv.URL + "/mseutil/linux/x86_64/mseutil ..."
+				if !strings.Contains(stderr.String(), want) {
+					t.Fatalf("stderr missing redacted progress line %q: %s", want, stderr.String())
+				}
+			}
+		})
 	}
 }

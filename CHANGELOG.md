@@ -2,6 +2,34 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.6.0
+
+- Added `--action allow` to `aliyun configure safety-policy add`, including in-place updates for an existing pattern; `forbid` remains an alias for `confirm` and the first-match ordering is unchanged.
+- Fixed safety-policy to match on the user-supplied product name so that, under `--force`, locally unlisted products are no longer blocked incorrectly.
+- Added `aliyun extension update` and unified update checks with `aliyun upgrade --check`; extensions now update explicitly instead of the previous silent `cliext` upgrade.
+- Fixed OpenAPI V4 signing: the product code is normalized for case and large camelCase commands are supported; query parameters in ROA routes are only split when V4 signing applies.
+- Hardened legacy API calls by rejecting lossy detached negative values, and surfaced `AccessDeniedDetail` details for AI-mode v1 errors.
+- Unified default kebab-case connection (5s) and read (10s) timeouts, while keeping SSE requests exempt from the overall read deadline.
+- Honored `--version` together with `--force` for RESTful two-argument commands.
+- Refreshed the bundled OpenAPI metadata to snapshot `7fcdc91c`, adding 390 APIs. IMM commands continue to default to `2020-09-30` in both command styles.
+- Corrected parameter examples in the bundled metadata so that help renders for six commands across alidns, domain, eflo-controller, and emr-serverless-spark.
+- CI: each cloud integration job now uses its own private temporary OSS bucket.
+
+#### API removals and version changes
+
+The following 24 APIs are no longer available in the bundled CLI metadata. The last column shows how callers could reach each API in v3.5.4.
+
+| Product | API version | Removed APIs | v3.5.4 usage |
+| --- | --- | --- | --- |
+| `datalake` | `2020-07-10` | `CancelQuery`, `GetQueryResult`, `RunMigrationWorkflow`, `Search`, `SearchAcrossCatalog`, `StopMigrationWorkflow`, `SubmitQuery` | Default version |
+| `sae` | `2019-05-06` | `CreateWebApplication`, `DeleteWebApplication`, `DescribeWebApplication`, `ListWebApplications`, `StartWebApplication`, `StopWebApplication`, `UpdateWebApplication` | Default version |
+| `rtc-white-board` | `2020-12-14` | `DescribeWhiteBoardRecordings` | Default version |
+| `safconsole` | `2025-05-21` | `DescribePocTaskList` | Default version |
+| `yike` | `2026-07-07` | `GetRemakeScriptJob`, `GetVideoRemakeJob`, `GetVideoRenderJob`, `SubmitRemakeScriptJob`, `SubmitVideoRemakeJob`, `SubmitVideoRenderJob` | Explicit version |
+| `xtee` | `2021-09-10` | `DescribeQueryVariableDetail`, `DescribeQueryVariablePageList` | Explicit version |
+
+QwenB2BChat now defaults to `2026-11-27`. If your scripts explicitly select `2026-11-05`, update them to `2026-11-27`. The new version includes all three API names from the retired version (`Chat`, `OpenService`, and `StreamVoice`).
+
 ### v3.5.4
 
 - Migrated the default legacy OpenAPI transport to the Alibaba Cloud SDK V2 runtime, added V4 signing for kebab-case OpenAPI commands, and added global Alibaba Cloud endpoint suffix overrides.

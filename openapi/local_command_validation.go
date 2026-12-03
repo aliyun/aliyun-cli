@@ -2,12 +2,71 @@ package openapi
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/aliyun/aliyun-cli/v3/canonicalmeta"
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/openapi/runtimehost"
 )
+
+// Only the named legacy API executor uses the host's dynamic flag values.
+// HTTP calls and kebab/plugin commands own a different argument grammar.
+func (c *Commando) checkLegacyDetachedValue(ctx *cli.Context, args []string, flag, value string, parseErr error) error {
+	if len(args) != 2 || commandStyleForAction(args[1]) != CommandStyleCamel || rawHelpRequested(ctx.InvocationArgs()) {
+		return nil
+	}
+	if _, rawHTTP := checkHttpMethod(args[1]); rawHTTP {
+		return nil
+	}
+	name := strings.TrimPrefix(flag, "--")
+	// Keep the usual unknown product/API/parameter error. --force bypasses
+	// schema checks but cannot make a dropped value safe to send.
+	forced := ForceFlag(ctx.Flags()).IsAssigned()
+	if !forced {
+		if c.library == nil || c.library.helpRepo == nil || ctx.UnknownFlags().Get(name) == nil {
+			return nil
+		}
+		_, version := rawExplicitVersion(ctx.InvocationArgs())
+		resolved, err := newMachineHelpService(c.library.helpRepo).resolveAPI(args[0], args[1], version)
+		if err != nil || resolved == nil || resolved.API == nil {
+			return nil
+		}
+		// Validate in input order: an earlier misspelled flag keeps its own
+		// did-you-mean diagnostic instead of being hidden by the later value.
+		for _, seen := range ctx.UnknownFlags().Flags() {
+			if resolved.API.FindLegacyParameter(strings.TrimSuffix(seen.Name, "-FILE")) == nil {
+				return nil
+			}
+			if seen.Name == name {
+				break
+			}
+		}
+	}
+	// Do not quote arbitrary input in errors: a digit prefix can precede a secret.
+	example := "-1"
+	if len(value) == 2 {
+		example = value // minus and one ASCII digit
+	} else if strings.Contains(value, "/") {
+		example = "-1/-1"
+	}
+	cause := fmt.Errorf("value for %s starts with '-' and a digit; attach it with '=' without changing the value (for example: %s=%s)", flag, flag, example)
+	if parseErr != nil {
+		cause = detachedValueParseError{cause}
+	} else if len(value) == 2 && !forced {
+		// A single digit used to be diagnosed as an unknown parameter (--1).
+		// Keep that text-mode exit status without suggesting a nonexistent flag.
+		cause = detachedDigitParameterError{cause}
+	}
+	return &InvalidArgumentError{Parameter: name, Flag: flag, Err: cause}
+}
+
+type detachedDigitParameterError struct{ error }
+
+func (detachedDigitParameterError) GetSuggestions() []string { return nil }
+
+// A repeated synthetic shorthand failed during parsing (exit 1), even in AI mode.
+type detachedValueParseError struct{ error }
 
 // validateCanonicalAPICommand performs only metadata-local command identity
 // validation. Request validation and execution continue through the existing

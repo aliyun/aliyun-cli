@@ -73,6 +73,11 @@ type Command struct {
 	// and Run callback from processing the invocation.
 	BeforeParseRoute func(ctx *Context, args []string) (handled bool, err error)
 
+	// CheckDetachedValue lets a command that consumes dynamic flags diagnose a
+	// negative-looking value the generic parser did not pass through. Commands
+	// that parse their own argv leave it unset or decline the diagnostic.
+	CheckDetachedValue func(ctx *Context, positionals []string, flag, value string, parseErr error) error
+
 	// NormalizeError adapts errors from both this command and nested commands
 	// immediately before rendering.
 	NormalizeError func(ctx *Context, args []string, err error) error
@@ -356,6 +361,9 @@ func (c *Command) executeInner(ctx *Context, args []string) error {
 		// cmd is find by args, try run cmd.Run
 		// parse remain args
 		remainArgs, err = parser.ReadAll()
+		if diag := c.detachedValueDiagnostic(ctx, parser, nextArg, remainArgs, err); diag != nil {
+			return diag
+		}
 		if err != nil {
 			return fmt.Errorf("parse failed %s", err)
 		}
@@ -409,6 +417,25 @@ func (c *Command) executeInner(ctx *Context, args []string) error {
 	}
 
 	return c.Run(ctx, callArgs)
+}
+
+func (c *Command) detachedValueDiagnostic(ctx *Context, p *Parser, first string, rest []string, parseErr error) error {
+	if c.CheckDetachedValue == nil || first == "" || ctx.completion != nil || ctx.help || HelpFlag(ctx.Flags()).IsAssigned() {
+		return nil
+	}
+	if parseErr != nil {
+		// A repeated, unregistered numeric shorthand can itself stop parsing.
+		// Every other parse error retains precedence.
+		last := p.args[p.GetCurrent()-1]
+		if len(last) != 2 || !negativeValuePrefix.MatchString(last) || ctx.Flags().GetByShorthand(rune(last[1])) != nil {
+			return nil
+		}
+	}
+	flag, value := ctx.detachedNegativeValue()
+	if flag == "" {
+		return nil
+	}
+	return c.CheckDetachedValue(ctx, append([]string{first}, rest...), flag, value, parseErr)
 }
 
 // rawArgsRequestHelp recognizes help only in option position, leaving values
@@ -477,18 +504,7 @@ func (c *Command) processError(ctx *Context, err error) {
 	if IsAIRecoveryEligible(err) {
 		Printf(ctx.Stderr(), "\n%s\n", AIModeEnableTextHint)
 	}
-	notices, complete := ctx.takeUpdateNotices()
-	rendered := true
-	for _, notice := range notices {
-		label := i18n.T("Update available", "更新提示").Text()
-		if notice.Severity == "compatibility" {
-			label = i18n.T("Compatibility warning", "兼容性警告").Text()
-		}
-		if _, err := fmt.Fprintf(ctx.Stderr(), "\n[%s] %s\n", label, notice.Message); err != nil {
-			rendered = false
-		}
-	}
-	complete(rendered)
+	ctx.RenderUpdateNotices(ctx.Stderr())
 	Exit(exitCode)
 }
 

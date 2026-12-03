@@ -812,9 +812,9 @@ func TestEnsureInstalledAndUpdated_NoUpdate(t *testing.T) {
 	}
 }
 
-func TestEnsureInstalledAndUpdated_WithUpdate(t *testing.T) {
+func TestEnsureInstalledAndUpdated_InstalledPathSkipsCheck(t *testing.T) {
 	tmp := t.TempDir()
-	ctx, _, _ := newOriginCtx()
+	ctx, _, stderr := newOriginCtx()
 	m := New(testConfig(), ctx)
 	m.downloadPathSuffix = "linux-amd64"
 	m.execFilePath = filepath.Join(tmp, "test-bin")
@@ -832,33 +832,40 @@ func TestEnsureInstalledAndUpdated_WithUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	downloads := 0
+	downloads, latestCalls := 0, 0
 	m.downloadBinaryFn = func(ctx context.Context, url, exe string) error {
 		downloads++
-		if !strings.Contains(url, "v2.0.0/test-bin-linux-amd64") {
-			t.Errorf("url: got %s", url)
-		}
 		return os.WriteFile(exe, []byte("new"), 0755)
 	}
-	m.getLatestVersionFn = func(ctx context.Context, base string) (string, error) { return "v2.0.0", nil }
+	m.getLatestVersionFn = func(ctx context.Context, base string) (string, error) { latestCalls++; return "v2.0.0", nil }
 	m.timeNowFn = func() time.Time { return time.Unix(999999999, 0) }
 
 	if err := m.EnsureInstalledAndUpdated(context.Background()); err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	if downloads != 1 {
-		t.Errorf("expected 1 download, got %d", downloads)
+	if downloads != 0 {
+		t.Errorf("installed path must not install, got %d downloads", downloads)
 	}
-	if m.versionLocal != "v2.0.0" {
-		t.Errorf("versionLocal: %q", m.versionLocal)
+	if latestCalls != 0 {
+		t.Errorf("installed path must not resolve remote versions, got %d calls", latestCalls)
+	}
+	if stderr.String() != "" {
+		t.Errorf("installed path must stay silent, got: %s", stderr.String())
+	}
+	data, err := os.ReadFile(m.checkVersionCacheFilePath)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if strings.TrimSpace(string(data)) != "1000" {
+		t.Errorf("installed path must not touch the check cache, got %q", string(data))
+	}
+	data, err = os.ReadFile(m.execFilePath)
+	if err != nil || string(data) != "old" {
+		t.Errorf("installed binary must not change: %q, %v", string(data), err)
 	}
 }
 
-// Regression test for the original thundering-herd bug: when the version
-// check or update download fails, the cache timestamp MUST still be stamped
-// so the next CLI invocation respects the TTL instead of re-attempting
-// every time.
-func TestEnsureInstalledAndUpdated_StampsCacheOnGetLatestFail(t *testing.T) {
+func TestEnsureInstalledAndUpdated_InstalledPathIgnoresRemoteFailure(t *testing.T) {
 	tmp := t.TempDir()
 	ctx, _, stderr := newOriginCtx()
 	m := New(testConfig(), ctx)
@@ -880,26 +887,21 @@ func TestEnsureInstalledAndUpdated_StampsCacheOnGetLatestFail(t *testing.T) {
 	if err := m.EnsureInstalledAndUpdated(context.Background()); err != nil {
 		t.Fatalf("err: %v", err)
 	}
-	// User must see a warning about the version-check failure.
-	if !strings.Contains(stderr.String(), "failed to check for") {
-		t.Errorf("expected stderr warning, got: %s", stderr.String())
+	if stderr.String() != "" {
+		t.Errorf("installed path must stay silent, got: %s", stderr.String())
 	}
-	// Cache file should now hold the new timestamp, not 1000.
 	data, err := os.ReadFile(m.checkVersionCacheFilePath)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	if string(data) == "1000" {
-		t.Errorf("cache time should have been advanced even though GetLatestVersion failed (otherwise: thundering herd on every invocation)")
+	if strings.TrimSpace(string(data)) != "1000" {
+		t.Errorf("installed path must not touch the check cache, got %q", string(data))
 	}
 }
 
-// Same regression for the Install-failure path of the update branch: the
-// user must see a warning AND the cache must be stamped (so the failure is
-// throttled by the TTL).
-func TestEnsureInstalledAndUpdated_StampsCacheOnInstallFail(t *testing.T) {
+func TestEnsureInstalledAndUpdated_UpdatePathNeverInstalls(t *testing.T) {
 	tmp := t.TempDir()
-	ctx, _, stderr := newOriginCtx()
+	ctx, _, _ := newOriginCtx()
 	m := New(testConfig(), ctx)
 	m.downloadPathSuffix = "linux-amd64"
 	m.execFilePath = filepath.Join(tmp, "test-bin")
@@ -914,24 +916,29 @@ func TestEnsureInstalledAndUpdated_StampsCacheOnInstallFail(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	downloadCalled, latestCalls := false, 0
 	m.downloadBinaryFn = func(ctx context.Context, url, exe string) error {
+		downloadCalled = true
 		return fmt.Errorf("download failed")
 	}
-	m.getLatestVersionFn = func(ctx context.Context, base string) (string, error) { return "v2.0.0", nil }
+	m.getLatestVersionFn = func(ctx context.Context, base string) (string, error) { latestCalls++; return "v2.0.0", nil }
 	m.timeNowFn = func() time.Time { return time.Unix(999999999, 0) }
 
 	if err := m.EnsureInstalledAndUpdated(context.Background()); err != nil {
-		t.Fatalf("update-path Install failure should not propagate, got: %v", err)
+		t.Fatalf("installed path should not fail, got: %v", err)
 	}
-	if !strings.Contains(stderr.String(), "failed to update") {
-		t.Errorf("expected update-failure warning, got: %s", stderr.String())
+	if downloadCalled {
+		t.Fatalf("installed path must never install; only `aliyun extension update` may install")
+	}
+	if latestCalls != 0 {
+		t.Fatalf("installed path must not resolve remote versions, got %d calls", latestCalls)
 	}
 	data, err := os.ReadFile(m.checkVersionCacheFilePath)
 	if err != nil {
 		t.Fatalf("read: %v", err)
 	}
-	if string(data) == "1000" {
-		t.Errorf("cache time should have been advanced even though Install failed (otherwise: thundering herd on every invocation)")
+	if strings.TrimSpace(string(data)) != "1000" {
+		t.Errorf("installed path must not touch the check cache, got %q", string(data))
 	}
 }
 
@@ -1216,6 +1223,34 @@ func TestNeedsUpdate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			result := needsUpdate(tt.local, tt.remote)
 			assert.Equal(t, tt.expect, result)
+		})
+	}
+}
+
+func TestCompareVersions(t *testing.T) {
+	tests := []struct {
+		name       string
+		local      string
+		remote     string
+		wantCmp    int
+		comparable bool
+	}{
+		{"equal build", "v0.1.0-abc1234", "v0.1.0-abc1234", 0, true},
+		{"upgrade", "v0.1.0-abc1234", "v0.2.0-def5678", -1, true},
+		{"downgrade blocked", "v0.2.0-def5678", "v0.1.0-abc1234", 1, true},
+		{"same version newer commit is an update", "v0.1.0-def5678", "v0.1.0-abc1234", -1, true},
+		{"same version older commit is an update", "v0.1.0-abc1234", "v0.1.0-def5678", -1, true},
+		{"empty local", "", "v0.1.0-abc1234", 0, false},
+		{"unparseable local", "abcdef1", "v0.1.0-abc1234", 0, false},
+		{"unparseable remote", "v0.1.0-abc1234", "abcdef1", 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmp, comparable := CompareVersions(tt.local, tt.remote)
+			assert.Equal(t, tt.comparable, comparable)
+			if comparable {
+				assert.Equal(t, tt.wantCmp, cmp)
+			}
 		})
 	}
 }

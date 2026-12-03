@@ -2,6 +2,7 @@ package iact3
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -288,11 +289,11 @@ func TestSelfUpgrade_AlreadyLatest(t *testing.T) {
 	getLatestIact3VersionFunc = func() (string, error) { return "0.1.13", nil }
 	defer func() { getLatestIact3VersionFunc = oldGetVer }()
 
-	oldExec := execCommandFunc
-	execCommandFunc = func(name string, args ...string) *exec.Cmd {
+	oldExec, oldExecContext := execCommandFunc, execCommandContextFunc
+	execCommandContextFunc = func(_ context.Context, name string, args ...string) *exec.Cmd {
 		return exec.Command("echo", "0.1.13")
 	}
-	defer func() { execCommandFunc = oldExec }()
+	defer func() { execCommandFunc, execCommandContextFunc = oldExec, oldExecContext }()
 
 	installCalled := false
 	oldDownload := downloadAndExtractFunc
@@ -331,11 +332,11 @@ func TestSelfUpgrade_NeedsUpgrade(t *testing.T) {
 	getLatestIact3VersionFunc = func() (string, error) { return "0.1.13", nil }
 	defer func() { getLatestIact3VersionFunc = oldGetVer }()
 
-	oldExec := execCommandFunc
-	execCommandFunc = func(name string, args ...string) *exec.Cmd {
+	oldExec, oldExecContext := execCommandFunc, execCommandContextFunc
+	execCommandContextFunc = func(_ context.Context, name string, args ...string) *exec.Cmd {
 		return exec.Command("echo", "0.1.10")
 	}
-	defer func() { execCommandFunc = oldExec }()
+	defer func() { execCommandFunc, execCommandContextFunc = oldExec, oldExecContext }()
 
 	installCalled := false
 	oldDownload := downloadAndExtractFunc
@@ -488,9 +489,9 @@ func TestSelfUpgrade_AlreadyLatestWritesCache(t *testing.T) {
 	getLatestIact3VersionFunc = func() (string, error) { return "0.1.13", nil }
 	defer func() { getLatestIact3VersionFunc = oldGetVer }()
 
-	oldExec := execCommandFunc
-	execCommandFunc = func(name string, args ...string) *exec.Cmd { return exec.Command("echo", "0.1.13") }
-	defer func() { execCommandFunc = oldExec }()
+	oldExec, oldExecContext := execCommandFunc, execCommandContextFunc
+	execCommandContextFunc = func(_ context.Context, name string, args ...string) *exec.Cmd { return exec.Command("echo", "0.1.13") }
+	defer func() { execCommandFunc, execCommandContextFunc = oldExec, oldExecContext }()
 
 	ctx, _, _ := newOriginCtx()
 	c := NewContext(ctx)
@@ -516,9 +517,9 @@ func TestSelfUpgrade_UpgradePathWritesCache(t *testing.T) {
 	getLatestIact3VersionFunc = func() (string, error) { return "0.1.13", nil }
 	defer func() { getLatestIact3VersionFunc = oldGetVer }()
 
-	oldExec := execCommandFunc
-	execCommandFunc = func(name string, args ...string) *exec.Cmd { return exec.Command("echo", "0.1.10") }
-	defer func() { execCommandFunc = oldExec }()
+	oldExec, oldExecContext := execCommandFunc, execCommandContextFunc
+	execCommandContextFunc = func(_ context.Context, name string, args ...string) *exec.Cmd { return exec.Command("echo", "0.1.10") }
+	defer func() { execCommandFunc, execCommandContextFunc = oldExec, oldExecContext }()
 
 	oldDownload := downloadAndExtractFunc
 	downloadAndExtractFunc = func(url, dest, exe string) error { return nil }
@@ -533,179 +534,5 @@ func TestSelfUpgrade_UpgradePathWritesCache(t *testing.T) {
 	cache := readCache(t, tmpDir)
 	if cache.InstalledVersion != "0.1.13" || cache.LastKnownRemote != "0.1.13" {
 		t.Errorf("upgrade-path cache mismatch: %+v", cache)
-	}
-}
-
-func TestMaybeShowUpgradeHint_FreshCacheNoNetwork(t *testing.T) {
-	tmpDir := t.TempDir()
-	oldGet := getConfigurePathFunc
-	getConfigurePathFunc = func() string { return tmpDir }
-	defer func() { getConfigurePathFunc = oldGet }()
-
-	_ = os.WriteFile(filepath.Join(tmpDir, "iact3"), []byte("fake"), 0755)
-
-	now := time.Now()
-	oldNow := timeNowFunc
-	timeNowFunc = func() time.Time { return now }
-	defer func() { timeNowFunc = oldNow }()
-	writeCache(t, tmpDir, iact3VersionCache{
-		InstalledVersion: "0.1.10",
-		LastKnownRemote:  "0.1.13",
-		LastRemoteCheck:  now.Unix(),
-	})
-
-	netCalled := false
-	oldGetVer := getLatestIact3VersionFunc
-	getLatestIact3VersionFunc = func() (string, error) {
-		netCalled = true
-		return "", nil
-	}
-	defer func() { getLatestIact3VersionFunc = oldGetVer }()
-
-	ctx, _, errOut := newOriginCtx()
-	c := NewContext(ctx)
-	c.InitBasicInfo()
-	c.maybeShowUpgradeHint()
-
-	if netCalled {
-		t.Errorf("fresh cache must NOT trigger network call")
-	}
-	if !strings.Contains(errOut.String(), "newer iact3 version 0.1.13") {
-		t.Errorf("expected upgrade hint, got: %q", errOut.String())
-	}
-	if !strings.Contains(errOut.String(), "you have 0.1.10") {
-		t.Errorf("expected installed-version mention, got: %q", errOut.String())
-	}
-}
-
-func TestMaybeShowUpgradeHint_StaleCacheRefreshes(t *testing.T) {
-	tmpDir := t.TempDir()
-	oldGet := getConfigurePathFunc
-	getConfigurePathFunc = func() string { return tmpDir }
-	defer func() { getConfigurePathFunc = oldGet }()
-
-	_ = os.WriteFile(filepath.Join(tmpDir, "iact3"), []byte("fake"), 0755)
-
-	now := time.Now()
-	oldNow := timeNowFunc
-	timeNowFunc = func() time.Time { return now }
-	defer func() { timeNowFunc = oldNow }()
-	// LastRemoteCheck is 2 days ago — well past the 24h TTL.
-	writeCache(t, tmpDir, iact3VersionCache{
-		InstalledVersion: "0.1.10",
-		LastKnownRemote:  "0.1.10",
-		LastRemoteCheck:  now.Add(-48 * time.Hour).Unix(),
-	})
-
-	netCalled := false
-	oldGetVer := getLatestIact3VersionFunc
-	getLatestIact3VersionFunc = func() (string, error) {
-		netCalled = true
-		return "0.1.14", nil
-	}
-	defer func() { getLatestIact3VersionFunc = oldGetVer }()
-
-	ctx, _, errOut := newOriginCtx()
-	c := NewContext(ctx)
-	c.InitBasicInfo()
-	c.maybeShowUpgradeHint()
-
-	if !netCalled {
-		t.Errorf("stale cache must trigger network refresh")
-	}
-	cache := readCache(t, tmpDir)
-	if cache.LastKnownRemote != "0.1.14" {
-		t.Errorf("refreshed cache should record new remote, got: %+v", cache)
-	}
-	if cache.LastRemoteCheck != now.Unix() {
-		t.Errorf("refreshed cache should bump timestamp, got: %d want %d", cache.LastRemoteCheck, now.Unix())
-	}
-	if !strings.Contains(errOut.String(), "newer iact3 version 0.1.14") {
-		t.Errorf("expected refreshed hint, got: %q", errOut.String())
-	}
-}
-
-func TestMaybeShowUpgradeHint_NoHintWhenSame(t *testing.T) {
-	tmpDir := t.TempDir()
-	oldGet := getConfigurePathFunc
-	getConfigurePathFunc = func() string { return tmpDir }
-	defer func() { getConfigurePathFunc = oldGet }()
-
-	_ = os.WriteFile(filepath.Join(tmpDir, "iact3"), []byte("fake"), 0755)
-
-	now := time.Now()
-	oldNow := timeNowFunc
-	timeNowFunc = func() time.Time { return now }
-	defer func() { timeNowFunc = oldNow }()
-	writeCache(t, tmpDir, iact3VersionCache{
-		InstalledVersion: "0.1.13",
-		LastKnownRemote:  "0.1.13",
-		LastRemoteCheck:  now.Unix(),
-	})
-
-	ctx, _, errOut := newOriginCtx()
-	c := NewContext(ctx)
-	c.InitBasicInfo()
-	c.maybeShowUpgradeHint()
-
-	if errOut.String() != "" {
-		t.Errorf("no hint expected when versions match, got: %q", errOut.String())
-	}
-}
-
-func TestMaybeShowUpgradeHint_BootstrapPath(t *testing.T) {
-	tmpDir := t.TempDir()
-	oldGet := getConfigurePathFunc
-	getConfigurePathFunc = func() string { return tmpDir }
-	defer func() { getConfigurePathFunc = oldGet }()
-
-	_ = os.WriteFile(filepath.Join(tmpDir, "iact3"), []byte("fake"), 0755)
-
-	oldExec := execCommandFunc
-	execCommandFunc = func(name string, args ...string) *exec.Cmd { return exec.Command("echo", "0.1.10") }
-	defer func() { execCommandFunc = oldExec }()
-
-	oldGetVer := getLatestIact3VersionFunc
-	getLatestIact3VersionFunc = func() (string, error) { return "0.1.13", nil }
-	defer func() { getLatestIact3VersionFunc = oldGetVer }()
-
-	ctx, _, errOut := newOriginCtx()
-	c := NewContext(ctx)
-	c.InitBasicInfo()
-	c.maybeShowUpgradeHint()
-
-	cache := readCache(t, tmpDir)
-	if cache.InstalledVersion != "0.1.10" || cache.LastKnownRemote != "0.1.13" {
-		t.Errorf("bootstrap cache mismatch: %+v", cache)
-	}
-	if !strings.Contains(errOut.String(), "newer iact3 version 0.1.13") {
-		t.Errorf("expected bootstrap hint, got: %q", errOut.String())
-	}
-}
-
-func TestMaybeShowUpgradeHint_NotInstalledNoop(t *testing.T) {
-	tmpDir := t.TempDir()
-	oldGet := getConfigurePathFunc
-	getConfigurePathFunc = func() string { return tmpDir }
-	defer func() { getConfigurePathFunc = oldGet }()
-
-	netCalled := false
-	oldGetVer := getLatestIact3VersionFunc
-	getLatestIact3VersionFunc = func() (string, error) {
-		netCalled = true
-		return "0.1.13", nil
-	}
-	defer func() { getLatestIact3VersionFunc = oldGetVer }()
-
-	ctx, _, errOut := newOriginCtx()
-	c := NewContext(ctx)
-	c.InitBasicInfo() // c.installed = false (no binary on disk)
-	c.maybeShowUpgradeHint()
-
-	if netCalled {
-		t.Errorf("hint must not run when binary is absent")
-	}
-	if errOut.String() != "" {
-		t.Errorf("no hint expected when not installed, got: %q", errOut.String())
 	}
 }

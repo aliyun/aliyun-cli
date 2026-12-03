@@ -3,6 +3,7 @@ package bl
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +37,8 @@ const (
 )
 
 var numericVersion = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
+var upgradeContextFunc = NewContext
 
 var hostProfileFlags = []string{
 	config.ProfileFlagName,
@@ -282,7 +285,7 @@ func (c *Context) EnsureBinary() error {
 	if err := c.checkManagedPaths(); err != nil {
 		return err
 	}
-	if c.installed && (c.envValue(noUpdateEnv) == "1" || c.checkFresh()) {
+	if c.installed {
 		return nil
 	}
 	if err := os.MkdirAll(c.prefixPath, 0755); err != nil {
@@ -305,30 +308,58 @@ func (c *Context) EnsureBinary() error {
 	}
 	info, statErr := os.Stat(c.execFilePath)
 	c.installed = statErr == nil && info.Mode().IsRegular() && (c.goos() == "windows" || info.Mode()&0o111 != 0)
-	var current string
 	if c.installed {
-		current, err = c.installedVersion()
+		return nil
 	}
+	var asset releaseAsset
+	asset, err = c.resolveAsset(platform)
 	if err == nil {
-		var asset releaseAsset
-		asset, err = c.resolveAsset(platform)
-		if err == nil && (!c.installed || newerVersion(asset.Version, current)) {
-			fmt.Fprintf(c.originCtx.Stderr(), "Installing bailian-cli %s...\n", asset.Version)
-			err = c.installAsset(asset)
-			if err == nil {
-				c.installed = true
-			}
+		fmt.Fprintf(c.originCtx.Stderr(), "Installing bailian-cli %s...\n", asset.Version)
+		err = c.installAsset(asset)
+		if err == nil {
+			c.installed = true
 		}
 	}
 	if c.installed {
 		// Throttle failed checks too; never trust cached metadata for the binary's version.
 		c.saveCheck()
-		if err != nil {
-			fmt.Fprintf(c.originCtx.Stderr(), "Warning: bl update check/install failed: %v; continuing with installed binary\n", err)
-		}
 		return nil
 	}
 	return fmt.Errorf("failed to install standalone bl: %w", err)
+}
+
+// Upgrade installs the latest bailian-cli release. It backs
+// `aliyun extension update --name bl`.
+func Upgrade(ctx *cli.Context) error {
+	c := upgradeContextFunc(ctx)
+	if err := c.InitBasicInfo(); err != nil {
+		return err
+	}
+	if c.usingExecPathOverride() {
+		return fmt.Errorf("bl is managed externally via %s; unset it to let `aliyun extension update` manage the binary", execPathEnv)
+	}
+	platform, err := c.platform()
+	if err != nil {
+		return err
+	}
+	if err := c.checkManagedPaths(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(c.prefixPath, 0755); err != nil {
+		return err
+	}
+	asset, err := c.resolveAsset(platform)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(ctx.Stderr(), "Installing bailian-cli %s...\n", asset.Version)
+	if err := c.installAsset(asset); err != nil {
+		return err
+	}
+	c.installed = true
+	c.saveCheck()
+	fmt.Fprintf(ctx.Stdout(), "bl updated to %s.\n", asset.Version)
+	return nil
 }
 
 func (c *Context) envValue(name string) string {
@@ -733,6 +764,12 @@ func (b *versionBuffer) Write(p []byte) (int, error) {
 }
 
 func (c *Context) installedVersion() (string, error) {
+	return c.installedVersionContext(context.Background())
+}
+
+// installedVersionContext runs the version query under ctx so a canceled
+// update check kills the probe instead of leaving it running.
+func (c *Context) installedVersionContext(ctx context.Context) (string, error) {
 	cmd := c.command(c.execFilePath, "--version")
 	cmd.Env = c.buildRuntimeEnv(c.environ())
 	var output versionBuffer
@@ -741,6 +778,8 @@ func (c *Context) installedVersion() (string, error) {
 	if err := cmd.Start(); err != nil {
 		return "", err
 	}
+	stopCancel := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
+	defer stopCancel()
 	timer := time.AfterFunc(30*time.Second, func() { _ = cmd.Process.Kill() })
 	defer timer.Stop()
 	if err := cmd.Wait(); err != nil {

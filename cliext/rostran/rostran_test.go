@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
 )
@@ -604,49 +603,6 @@ func TestRun_FreshInstallWritesCache(t *testing.T) {
 	}
 	if cache.LastRemoteCheck == 0 {
 		t.Errorf("LastRemoteCheck should be set")
-	}
-}
-
-func TestMaybeShowUpgradeHint_FreshCacheNoNetwork(t *testing.T) {
-	tmpDir := t.TempDir()
-	execPath := filepath.Join(tmpDir, "rostran", "rostran")
-	if err := os.MkdirAll(filepath.Dir(execPath), 0755); err != nil {
-		t.Fatalf("mkdir exec dir: %v", err)
-	}
-	_ = os.WriteFile(execPath, []byte("fake"), 0755)
-
-	oldGet := getConfigurePathFunc
-	getConfigurePathFunc = func() string { return tmpDir }
-	defer func() { getConfigurePathFunc = oldGet }()
-
-	now := time.Now()
-	oldNow := timeNowFunc
-	timeNowFunc = func() time.Time { return now }
-	defer func() { timeNowFunc = oldNow }()
-	writeCache(t, tmpDir, rostranVersionCache{
-		InstalledVersion: "0.1.0",
-		LastKnownRemote:  "0.1.1",
-		LastRemoteCheck:  now.Unix(),
-	})
-
-	netCalled := false
-	oldGetVer := getLatestRostranVersionFunc
-	getLatestRostranVersionFunc = func() (string, error) {
-		netCalled = true
-		return "", nil
-	}
-	defer func() { getLatestRostranVersionFunc = oldGetVer }()
-
-	ctx, _, errOut := newOriginCtx()
-	c := NewContext(ctx)
-	c.InitBasicInfo()
-	c.maybeShowUpgradeHint()
-
-	if netCalled {
-		t.Errorf("fresh cache must NOT trigger network call")
-	}
-	if !strings.Contains(errOut.String(), "newer rostran version 0.1.1") {
-		t.Errorf("expected upgrade hint, got: %q", errOut.String())
 	}
 }
 

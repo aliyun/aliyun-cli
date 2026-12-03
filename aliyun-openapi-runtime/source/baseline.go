@@ -49,8 +49,9 @@ type BaselineSource struct {
 }
 
 type productRec struct {
-	product      *meta.Product
-	distribution string
+	product        *meta.Product
+	registeredCode string
+	distribution   string
 }
 
 // NewBaselineSource wraps an fs.FS holding canonical/ and metadatas/.
@@ -91,8 +92,9 @@ func (s *BaselineSource) loadCatalog() (map[string]*productRec, error) {
 				continue
 			}
 			s.products[code] = &productRec{
-				product:      format.ProductEntryToProduct(e, code),
-				distribution: e.Distribution,
+				product:        format.ProductEntryToProduct(e, code),
+				registeredCode: e.Code,
+				distribution:   e.Distribution,
 			}
 		}
 	})
@@ -158,15 +160,18 @@ func (s *BaselineSource) LoadAPI(code, version, name string) (*meta.API, error) 
 		}
 		return nil, err
 	}
-	if api.ProductCode == "" {
-		api.ProductCode = strings.ToLower(code)
-	}
 	// Inject product-level endpoints (canonical layout keeps them on
 	// the product, not the API).
 	if catalog, cerr := s.loadCatalog(); cerr == nil {
 		if rec := catalog[strings.ToLower(code)]; rec != nil {
 			api.Endpoints = rec.product.Endpoints
+			if api.ProductCode == "" {
+				api.ProductCode = rec.registeredCode
+			}
 		}
+	}
+	if api.ProductCode == "" {
+		api.ProductCode = strings.ToLower(code)
 	}
 	return api, nil
 }

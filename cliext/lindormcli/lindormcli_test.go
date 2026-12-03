@@ -202,7 +202,7 @@ func TestRun_Installed_NoVersionCheckWithinTTL(t *testing.T) {
 	}
 }
 
-func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
+func TestRun_InstalledPathSkipsUpdateCheck(t *testing.T) {
 	home := setupTestHome(t)
 	prepareConfig(t, home, "en")
 
@@ -226,20 +226,27 @@ func TestRun_Installed_UpdateWhenExpired(t *testing.T) {
 		return nil
 	}
 	execCommandFunc = func(name string, args ...string) *exec.Cmd { return mockExecCommand() }
-	getLatestLindormCliVersionFunc = func() (string, error) { return "v0.1.0", nil }
+	latestCalls := 0
+	getLatestLindormCliVersionFunc = func() (string, error) { latestCalls++; return "v0.1.0", nil }
 	t.Cleanup(func() {
 		downloadBinaryFunc = origDownload
 		execCommandFunc = origExec
 		getLatestLindormCliVersionFunc = origGetVersion
 	})
 
-	ctx, _, _ := newOriginCtx()
+	ctx, _, errOut := newOriginCtx()
 	c := NewContext(ctx)
 	if err := c.Run([]string{"lindorm", "help"}); err != nil {
 		t.Fatalf("run: %v", err)
 	}
-	if downloadCount == 0 {
-		t.Fatalf("expected download triggered")
+	if downloadCount != 0 {
+		t.Fatalf("version check must not install without an explicit update, got %d downloads", downloadCount)
+	}
+	if latestCalls != 0 {
+		t.Fatalf("installed path must not resolve remote versions, got %d calls", latestCalls)
+	}
+	if errOut.String() != "" {
+		t.Fatalf("installed path must stay silent, got %q", errOut.String())
 	}
 }
 

@@ -37,6 +37,9 @@ func (a *RestfulInvoker) Prepare(ctx *cli.Context) error {
 	a.request.PathPattern = a.path
 	a.request.Method = a.method
 	a.applyMetadataTimeout(a.api)
+	if a.api != nil && a.client != nil && a.client.UseSignatureV4 {
+		a.request.ApiName = a.api.Name
+	}
 
 	if a.request.RegionId != "" {
 		a.request.Headers["x-acs-region-id"] = a.request.RegionId
@@ -107,7 +110,11 @@ func (a *RestfulInvoker) Prepare(ctx *cli.Context) error {
 	}
 
 	applyCallContextROA(a.productCode(), a.request.Headers)
-
+	if a.usesSignatureV4() {
+		var err error
+		a.request, err = a.request.SplitPathQuery()
+		return err
+	}
 	return nil
 }
 

@@ -172,31 +172,6 @@ func (c *Context) EnsureInstalledAndUpdated() error {
 		if err != nil {
 			return err
 		}
-	} else {
-		// 已安装时，检查是否需要更新版本
-		needCheckVersion := c.NeedCheckVersion()
-		if needCheckVersion {
-			latestVersionRemote, err := getLatestOtsUtilVersionFunc()
-			if err != nil {
-				return err
-			}
-			c.versionRemote = latestVersionRemote
-			err = c.GetLocalVersion()
-			if err != nil {
-				return err
-			}
-			if c.versionLocal != c.versionRemote {
-				err := c.Install()
-				if err != nil {
-					return err
-				}
-			}
-			// 更新版本检查时间
-			err = c.UpdateCheckCacheTime()
-			if err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }
@@ -228,6 +203,26 @@ func (c *Context) InitBasicInfo() {
 }
 
 // Install latest tablestore CLI
+// Upgrade installs the latest Tablestore CLI release. It backs
+// `aliyun extension update --name otsutil`.
+func Upgrade(ctx *cli.Context) error {
+	c := NewContext(ctx)
+	if err := c.InitializeAndValidatePlatform(); err != nil {
+		return err
+	}
+	latest, err := getLatestOtsUtilVersionFunc()
+	if err != nil {
+		return err
+	}
+	c.versionRemote = latest
+	if err := c.Install(); err != nil {
+		return err
+	}
+	_ = c.UpdateCheckCacheTime()
+	fmt.Fprintf(ctx.Stdout(), "otsutil updated to %s.\n", latest)
+	return nil
+}
+
 func (c *Context) Install() error {
 	// 生成下载地址
 	url, err := getDownloadURL(c.downloadPathSuffix, c.versionRemote)

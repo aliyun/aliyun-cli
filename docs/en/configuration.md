@@ -421,9 +421,30 @@ Set `ALIBABA_CLOUD_DISABLE_EXTERNAL_PROCESS=true` to block both external process
 
 ## Request configuration
 
-### Signature version (kebab-case commands)
+### Request timeouts
 
-Only kebab-case commands are supported (for example `aliyun ecs describe-instances`). `--cli-sign-version` / profile `signature_version` / `ALIBABA_CLOUD_SIGNATURE_VERSION` currently accept:
+OpenAPI commands that run through `aliyun-openapi-runtime` (kebab-case) apply these default wire timeouts when neither the profile nor the command line sets one:
+
+| Setting | Default | Override |
+| --- | --- | --- |
+| Connection timeout | 5 seconds | `--connect-timeout <seconds>` or the profile `connect_timeout` field |
+| Read timeout | 10 seconds | `--read-timeout <seconds>` or the profile `read_timeout` field |
+
+Timeouts are resolved as: command flag, then profile, then the API metadata timeout (when present and positive), then the built-in default. A zero or negative metadata timeout is treated as absent and falls back to the default.
+
+These defaults apply to OpenAPI runtime commands only. Built-in OSS commands (`aliyun oss ...`) keep their own defaults of 120 s connect / 1200 s read when neither the profile nor the command line sets a timeout. External plugin commands receive `ALIBABA_CLOUD_CONNECT_TIMEOUT` / `ALIBABA_CLOUD_READ_TIMEOUT` only when the profile sets them; otherwise the plugin applies its own default.
+
+Server-Sent Events (SSE) streams still use the connection timeout and a read timeout that bounds only the wait for response headers (5 seconds and 10 seconds by default). No overall request deadline is applied to a stream, so a response that keeps streaming past the read timeout is delivered in full. API metadata does not shorten the SSE header wait; an explicit `--connect-timeout`, `--read-timeout`, or profile value still applies.
+
+```sh
+aliyun ecs describe-instances --connect-timeout 3 --read-timeout 30
+```
+
+### OpenAPI signature version
+
+The CLI supports OpenAPI signature V4. Use `--cli-sign-version`, profile `signature_version`, or `ALIBABA_CLOUD_SIGNATURE_VERSION` to select the signature version.
+
+FNF uses its required legacy signature. POP streaming APIs that use the SDK's SSE client require the default signing mode.
 
 | Value | Behavior |
 | --- | --- |
@@ -435,7 +456,7 @@ Any other value is rejected. Precedence: command flag > profile > environment va
 Enable it for one command:
 
 ```sh
-aliyun ecs describe-instances --cli-sign-version v4
+aliyun ecs describe-regions --cli-sign-version v4
 ```
 
 Save it as the profile default (same flag):

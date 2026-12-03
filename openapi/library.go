@@ -108,6 +108,58 @@ func (a *Library) GetProducts() []meta.Product {
 	return a.builtinRepo.Products
 }
 
+// GetVersionAPINames returns the API names defined by one specific version, or
+// nil when that version has no local index. Unlike GetAPINamesForCompletion it
+// never falls back to the product-default API list, so callers can scope
+// suggestions to a pinned version without leaking default-version candidates.
+func (a *Library) GetVersionAPINames(productCode string, version string) []string {
+	if a.canonicalRepo == nil || version == "" {
+		return nil
+	}
+	index, err := a.canonicalRepo.GetVersionIndex(productCode, version)
+	if err != nil || index == nil || len(index.APIs) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(index.APIs))
+	for name := range index.APIs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// SelectTwoArgsRestfulAPI resolves the canonical API definition for the
+// two-args `aliyun <product> <ApiName>` RESTful form.
+//
+// A non-pinned call (pinned=false) keeps the original product-default lookup.
+// A pinned call (--version V plus --force) prefers V; when V has no such API it
+// falls back to the product-default definition only when the default version is
+// itself RESTful and defines the API. An RPC default cannot supply a ROA
+// method/path, so it is never used for the fallback. The returned defVersion
+// names the version whose definition (method/path/parameters) was chosen; the
+// actual request version is unchanged and still comes from --version. Callers
+// on the entry and invoker paths share this rule so a request never mixes one
+// version's method/path with another version's parameters.
+func (a *Library) SelectTwoArgsRestfulAPI(productCode, apiName, version string, pinned bool) (*canonicalmeta.API, string, bool) {
+	if api, ok := a.GetApi(productCode, version, apiName); ok {
+		return api, version, true
+	}
+	if !pinned {
+		return nil, version, false
+	}
+	product, ok := a.GetProduct(productCode)
+	if !ok || product.Version == "" || product.Version == version {
+		return nil, version, false
+	}
+	if style, ok := a.GetStyle(productCode, product.Version); !ok || !strings.EqualFold(style, "restful") {
+		return nil, version, false
+	}
+	if api, ok := a.GetApi(productCode, product.Version, apiName); ok {
+		return api, product.Version, true
+	}
+	return nil, version, false
+}
+
 func (a *Library) GetAPINamesForCompletion(product meta.Product, kebabCase bool) []string {
 	if !kebabCase {
 		names := append([]string(nil), product.ApiNames...)

@@ -192,7 +192,7 @@ func TestReaderDecodesOneIndexedAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if api.Name != "GetThing" || api.Version != "2020-01-01" || api.URL != "/things/*" {
+	if api.ProductCode != "Demo" || api.Name != "GetThing" || api.Version != "2020-01-01" || api.URL != "/things/*" {
 		t.Fatalf("API = %#v", api)
 	}
 	if !api.IsSSE {
