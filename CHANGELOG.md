@@ -11,7 +11,7 @@ Release notes are also published at https://github.com/aliyun/aliyun-cli/release
 - Hardened legacy API calls by rejecting lossy detached negative values, and surfaced `AccessDeniedDetail` details for AI-mode v1 errors.
 - Unified default kebab-case connection (5s) and read (10s) timeouts, while keeping SSE requests exempt from the overall read deadline.
 - Honored `--version` together with `--force` for RESTful two-argument commands.
-- Refreshed the bundled OpenAPI metadata to snapshot `7fcdc91c`, adding 390 APIs. IMM commands continue to default to `2020-09-30` in both command styles.
+- Refreshed the bundled OpenAPI metadata to snapshot `fa71c1e4`, adding 474 APIs. IMM commands continue to default to `2020-09-30` in both command styles.
 - Corrected parameter examples in the bundled metadata so that help renders for six commands across alidns, domain, eflo-controller, and emr-serverless-spark.
 - CI: each cloud integration job now uses its own private temporary OSS bucket.
 
