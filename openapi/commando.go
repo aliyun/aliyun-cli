@@ -32,6 +32,7 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/safety"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/telemetry"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/throttlingretry"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 	"github.com/aliyun/aliyun-cli/v3/util"
 	"github.com/aliyun/aliyun-openapi-runtime/argparser"
 	"github.com/aliyun/aliyun-openapi-runtime/endpoint"
@@ -689,6 +690,7 @@ func (c *Commando) main(ctx *cli.Context, args []string) error {
 				profile, profileErr := config.LoadProfileWithContext(ctx)
 
 				var envs map[string]string
+				deliveredFallback := false
 				if profileErr == nil && profile.Name != "" {
 					c.profile = profile
 					var rtErr error
@@ -699,6 +701,7 @@ func (c *Commando) main(ctx *cli.Context, args []string) error {
 								"profile %q: failed to resolve credentials", c.profile.Name)
 						}
 						envs = config.BuildBaselineEnv(ctx)
+						deliveredFallback = true
 					}
 				} else {
 					if profileRequired {
@@ -708,12 +711,28 @@ func (c *Commando) main(ctx *cli.Context, args []string) error {
 						return &credentialConfigurationError{Err: fmt.Errorf("profile not found, use `aliyun configure` to configure it")}
 					}
 					envs = config.BuildBaselineEnv(ctx)
+					deliveredFallback = true
 				}
 
 				configDir := config.GetConfigDir(ctx)
 				forceOn, forceOff := CliAIOverridesForOpenAPI(ctx)
 				aimode.MergeUserAgentIntoPluginEnvs(configDir, envs, forceOn, forceOff)
 				util.MergeAgentSegmentIntoPluginEnvs(envs)
+				var uaContext string
+				if deliveredFallback {
+					// The fallback env carries no credentials and no profile
+					// endpoint, so provenance must describe what was delivered.
+					ep := "u"
+					if envs["ALIBABA_CLOUD_ENDPOINT"] != "" {
+						ep = "p"
+					}
+					uaContext = uahost.PluginContextJSONForDelivery(ctx, nil, ep)
+				} else {
+					uaContext = uahost.PluginContextJSON(ctx, &c.profile, nil)
+				}
+				if uaContext != "" {
+					envs[uahost.PluginContextEnv] = uaContext
+				}
 				safety.MergeSafetyPolicyPathIntoEnvs(configDir, envs)
 				throttlingretry.MergeIntoPluginEnvs(configDir, envs)
 				headers.MergeIntoPluginEnvs(envs)
@@ -878,18 +897,31 @@ func (c *Commando) main(ctx *cli.Context, args []string) error {
 				}
 			}
 			ctx.Command().Name = args[1]
+			// The top-level method may be a multi-value candidate list such as
+			// "GET|POST"; resolve it to the single operation method before the
+			// RESTful validator sees it.
+			restfulMethod := ""
+			if api != nil {
+				var err error
+				restfulMethod, err = resolveRESTfulAPIMethod(api)
+				if err != nil {
+					return cli.NewErrorWithTip(err,
+						"Use `aliyun %s {GET|PUT|POST|DELETE|PATCH} <path> ...` to choose the HTTP method explicitly",
+						product.GetLowerCode())
+				}
+			}
 			if ShouldUseOpenapi(ctx, &product) {
 				if api == nil {
 					return &InvalidApiError{Name: args[1], product: &product}
 				}
 				c.CheckApiParamWithBuildInArgs(ctx, api)
-				return c.processApiInvoke(ctx, &product, api, api.Method, api.PathPattern)
+				return c.processApiInvoke(ctx, &product, api, restfulMethod, api.PathPattern)
 			}
 			if api == nil {
 				return c.processInvoke(ctx, productName, args[1], "")
 			}
 			c.CheckApiParamWithBuildInArgs(ctx, api)
-			return c.processInvoke(ctx, productName, api.Method, api.PathPattern)
+			return c.processInvoke(ctx, productName, restfulMethod, api.PathPattern)
 		} else {
 			// RPC need check API parameters too
 			api, found := c.library.GetApi(product.Code, product.Version, args[1])
@@ -1410,7 +1442,11 @@ func (c *Commando) createInvoker(ctx *cli.Context, productCode string, apiOrMeth
 					"Use `aliyun help %s` see more information.", product.GetLowerCode())
 			}
 			if force || basicInvoker.request.Version != product.Version {
-				basicInvoker.applyMetadataTimeout(c.library.GetCanonicalApi(product.Code, basicInvoker.request.Version, apiOrMethod))
+				metaAPI := c.library.GetCanonicalApi(product.Code, basicInvoker.request.Version, apiOrMethod)
+				if metaAPI != nil {
+					basicInvoker.SetMetadataSource("b")
+				}
+				basicInvoker.applyMetadataTimeout(metaAPI)
 			}
 			if force {
 				return &ForceRpcInvoker{
@@ -1419,6 +1455,7 @@ func (c *Commando) createInvoker(ctx *cli.Context, productCode string, apiOrMeth
 				}, nil
 			}
 			if api := c.library.GetCanonicalApi(product.Code, product.Version, apiOrMethod); api != nil {
+				basicInvoker.SetMetadataSource("b")
 				return &RpcInvoker{
 					basicInvoker,
 					api,
@@ -1466,6 +1503,9 @@ func (c *Commando) createInvoker(ctx *cli.Context, productCode string, apiOrMeth
 			}
 		}
 		api, _, _ := c.library.SelectTwoArgsRestfulAPI(product.Code, ctx.Command().Name, apiVersion, pinned)
+		if api != nil {
+			basicInvoker.SetMetadataSource("b")
+		}
 		return &RestfulInvoker{
 			basicInvoker,
 			method,

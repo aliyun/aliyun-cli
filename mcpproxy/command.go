@@ -28,6 +28,7 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/config"
 	"github.com/aliyun/aliyun-cli/v3/i18n"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 )
 
 func NewMCPProxyCommand() *cli.Command {
@@ -196,6 +197,7 @@ func runMCPProxy(ctx *cli.Context) error {
 	}
 
 	proxyConfig := ProxyConfig{
+		Ctx:             ctx,
 		Host:            host,
 		Port:            port,
 		RegionType:      regionType,
@@ -258,7 +260,18 @@ func configureMCPAuthentication(ctx *cli.Context, proxyConfig *ProxyConfig) erro
 				"Select a profile that provides AK or STS credentials with --profile. BearerToken and Anonymous are not supported with --skip-mcp-oauth. Use `aliyun configure list` to inspect profiles.")
 		}
 		log.Printf("MCP auth: skip_mcp_oauth=true, profile=%q, profile_mode=%q; using AK/STS credentials", profile.Name, profile.Mode)
-		proxyConfig.CredentialAuth = newCredentialAuth(newCLICredentialSource(ctx), proxyConfig.RegionType)
+		source, credentialPath := newCLICredentialSourceWithPath(ctx)
+		proxyConfig.CredentialAuth = newCredentialAuth(source, proxyConfig.RegionType)
+		proxyConfig.CredentialAuth.userAgent = func() string {
+			return uahost.BuildFull(ctx, &profile, uahost.Options{
+				Route:          uahost.RouteDedicated,
+				EndpointSource: "l",
+				Features:       uahost.Features(ctx),
+				// Report the chain the credential source materialized for this
+				// call, not the startup profile's config-derived one.
+				CredentialPath: credentialPath(),
+			})
+		}
 		if _, err := proxyConfig.CredentialAuth.GetToken(); err != nil {
 			return newMCPAuthenticationError(fmt.Sprintf("failed to authenticate MCP with CLI credentials: %s", err), "check_mcp_authentication",
 				"Verify the selected profile's AK/STS credentials, the AliyunOpenAPIMCPServerStaticCredentialAccess permission, and the account's MCP static-credential pre-check, then retry.")

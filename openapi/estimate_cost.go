@@ -25,6 +25,7 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/i18n"
 	"github.com/aliyun/aliyun-cli/v3/meta"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/telemetry"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 	pricingruntime "github.com/aliyun/aliyun-openapi-runtime/runtime"
 )
 
@@ -338,7 +339,11 @@ func estimateCostEndpoint() string {
 	return pricingruntime.PricingEndpoint()
 }
 
-func newPricingClient(ctx *cli.Context, profile *config.Profile) (*pricingruntime.PricingClient, error) {
+// newPricingClient builds the quote-service client. The User-Agent 1.0.0 block
+// is rendered after credential resolution (so `cp` matches the credential the
+// client sends) and refreshed per request so pages/retries behave like other
+// CLI-owned SDK exits.
+func newPricingClient(ctx *cli.Context, profile *config.Profile, route string) (*pricingruntime.PricingClient, error) {
 	// Preserve the existing main-CLI credential modes and region requirement.
 	if profile.Mode == config.Anonymous {
 		return nil, fmt.Errorf("price mode requires authenticated credentials")
@@ -360,18 +365,28 @@ func newPricingClient(ctx *cli.Context, profile *config.Profile) (*pricingruntim
 	if profile.ConnectTimeout > 0 {
 		connectTimeout = time.Duration(profile.ConnectTimeout) * time.Second
 	}
+	uaOptions := uahost.Options{
+		Route:            route,
+		EndpointSource:   pricingruntime.PricingEndpointSource(),
+		Features:         uahost.Features(ctx),
+		ExtraCustomTexts: uahost.HeaderCustomTexts(ctx),
+	}
+	userAgent := func() string {
+		return uahost.BuildFull(ctx, profile, uaOptions)
+	}
 	return pricingruntime.NewPricingClient(pricingruntime.PricingClientOptions{
 		Credential: credential, Region: profile.RegionId,
 		ReadTimeout: readTimeout, ConnectTimeout: connectTimeout,
 		RetryCount:       profile.RetryCount,
 		SkipSecureVerify: config.SkipSecureVerify(ctx.Flags()).IsAssigned(),
-		UserAgent:        os.Getenv("ALIYUN_USER_AGENT"),
+		UserAgent:        userAgent(),
+		UserAgentFunc:    userAgent,
 	})
 }
 
 // invokeEstimateCost issues only the quote-service request through SDK v2.
 func invokeEstimateCost(ctx *cli.Context, profile *config.Profile, popCode string, popVersion string, apiName string, parameters map[string]interface{}) (string, error) {
-	client, err := newPricingClient(ctx, profile)
+	client, err := newPricingClient(ctx, profile, uahost.RouteInner)
 	if err != nil {
 		return "", fmt.Errorf("init estimate-cost client failed: %w", err)
 	}

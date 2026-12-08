@@ -115,6 +115,7 @@ test: deps
 	ALIYUN_CLI_META_DIR="$(META_DIR)" LANG="en_US.UTF-8" go test -race -coverprofile=coverage.txt -covermode=atomic \
 		./bundledmeta ./canonicalmeta ./internal/... \
 		./util/... ./cli/... ./config/... \
+		./useragent/... ./uahost/... \
 		./i18n/... ./main/... ./openapi/... ./meta/... ./export/... \
 		./sysconfig/... ./mcpproxy ./cloudsso ./cliext/... ./tools/...
 	go tool cover -html=coverage.txt -o coverage.html

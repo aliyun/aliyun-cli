@@ -34,7 +34,7 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/safety"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/telemetry"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/throttlingretry"
-	"github.com/aliyun/aliyun-cli/v3/util"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 	openapiruntime "github.com/aliyun/aliyun-openapi-runtime"
 	"github.com/aliyun/aliyun-openapi-runtime/argparser"
 	"github.com/aliyun/aliyun-openapi-runtime/engine"
@@ -63,6 +63,7 @@ func userPluginsDir() string {
 // The profile is loaded lazily and once, so dry-run (which only reads Region) never triggers credential IO.
 type cliHost struct {
 	ctx     *cli.Context
+	product string
 	once    sync.Once
 	profile config.Profile
 	loadErr error
@@ -111,7 +112,25 @@ func (h *cliHost) Settings() runtime.Settings {
 		if f := h.ctx.Flags().Get(config.SkipSecureVerifyName); f != nil && f.IsAssigned() {
 			s.SkipSecureVerify = true
 		}
-		s.UserAgent = buildUserAgentSuffix(h.ctx)
+		// Pin the endpoint provenance before credential resolution: External
+		// providers materialize cp.Endpoint during Credential(), while the
+		// request still dials the endpoint chosen from the pre-resolution
+		// metadata. Rebuilding from the mutated profile would report `p`.
+		endpointSource := uahost.EndpointSource(h.ctx, &h.profile, nil)
+		// This host folds --header User-Agent into the composed block below, so it
+		// owns the outbound User-Agent header and the engine must not forward a
+		// raw value that would overwrite it.
+		s.HostManagesUserAgentHeader = true
+		s.UserAgent = buildUserAgentSuffixForEndpoint(h.ctx, h.profile, h.product, endpointSource)
+		// Pager pages and waiter polls rebuild the suffix here. The fields are
+		// request-independent, so every request of one process stays consistent.
+		s.UserAgentFunc = func() string {
+			return buildUserAgentSuffixForEndpoint(h.ctx, h.profile, h.product, endpointSource)
+		}
+		// Calls that dial a non-product endpoint (pricing) state their own ep.
+		s.UserAgentForEndpoint = func(endpointSource string) string {
+			return buildUserAgentSuffixForEndpoint(h.ctx, h.profile, h.product, endpointSource)
+		}
 	}
 	if h.loadErr == nil {
 		// LoadProfileWithContext already ran OverwriteWithFlags
@@ -162,38 +181,54 @@ func splitCommaList(raw string) []string {
 	return values
 }
 
-// buildUserAgentSuffix merges ALIBABA_CLOUD_VENDOR, detected Agent/<name>,
-// ALIBABA_CLOUD_USER_AGENT and --user-agent with the host AI-mode suffix
-// (config + detected agent + --cli-ai-mode / --no-cli-ai-mode).
-// The engine prefixes Aliyun-CLI/{cliVer} aliyun-openapi-runtime/{ver}.
-func buildUserAgentSuffix(ctx *cli.Context) string {
-	var parts []string
-	// Mirrors the V1 and SLS V2 paths: the vendor segment follows the identity
-	// segment and precedes Agent/custom segments.
-	if vendor, ok := os.LookupEnv("ALIBABA_CLOUD_VENDOR"); ok {
-		parts = append(parts, "vendor/"+util.SanitizeUserAgent(vendor))
-	}
-	if seg := util.GetAgentUserAgentSegment(); seg != "" {
-		parts = append(parts, seg)
-	}
-	if value := strings.TrimSpace(os.Getenv(sysconfig.EnvUserAgent)); value != "" {
-		if value = strings.TrimSpace(util.SanitizeUserAgent(value)); value != "" {
-			parts = append(parts, value)
-		}
-	}
-	if f := ctx.Flags().Get("user-agent"); f != nil {
-		if v, ok := f.GetValue(); ok && strings.TrimSpace(v) != "" {
-			if v = strings.TrimSpace(util.SanitizeUserAgent(v)); v != "" {
-				parts = append(parts, v)
-			}
-		}
-	}
+// buildUserAgentSuffix emits the legacy vendor/Agent/AI-mode segments plus the
+// User-Agent 1.0.0 official/customer blocks. The engine prefixes
+// Aliyun-CLI/{cliVer} aliyun-openapi-runtime/{ver} [plugin/version].
+func buildUserAgentSuffix(ctx *cli.Context, profile config.Profile, product string) string {
+	return buildUserAgentSuffixForEndpoint(ctx, profile, product, "")
+}
 
-	cfg, enabled := commandAIModeState(ctx, nil)
-	if suf := requestUserAgentSuffix(cfg, enabled); suf != "" {
-		parts = append(parts, suf)
+// buildUserAgentSuffixForEndpoint overrides the endpoint-source classification
+// for calls that dial a different endpoint than the product API.
+func buildUserAgentSuffixForEndpoint(ctx *cli.Context, profile config.Profile, product string, endpointSource string) string {
+	parts := make([]string, 0, 4)
+	if suffix := uahost.LegacySuffix(ctx); suffix != "" {
+		parts = append(parts, suffix)
+	}
+	opts := uahost.Options{
+		Route:            uahost.RouteMetadata,
+		RuntimeVersion:   runtime.Version,
+		Features:         uahost.Features(ctx),
+		EndpointSource:   uahost.EndpointSource(ctx, &profile, nil),
+		ExtraCustomTexts: uahost.HeaderCustomTexts(ctx),
+	}
+	if endpointSource != "" {
+		opts.EndpointSource = endpointSource
+	}
+	if opts.EndpointSource == "u" && product != "" {
+		opts.EndpointSource = "l"
+	}
+	prov := MetaPluginProvenance(product)
+	applyProvenanceOptions(&opts, product, prov)
+	if block := uahost.BuildBlock(ctx, &profile, opts); block != "" {
+		parts = append(parts, block)
 	}
 	return strings.TrimSpace(strings.Join(parts, " "))
+}
+
+// applyProvenanceOptions maps metadata provenance to the UA `ms`/`g`/`gv`
+// fields; a product without plugin provenance is reported as baseline.
+func applyProvenanceOptions(opts *uahost.Options, product string, prov *source.Provenance) {
+	switch {
+	case prov != nil && prov.Kind == source.KindOverride:
+		opts.MetadataSource = "o"
+		opts.PluginName, opts.PluginVersion = prov.PluginName, prov.PluginVersion
+	case prov != nil && prov.Kind == source.KindUser:
+		opts.MetadataSource = "p"
+		opts.PluginName, opts.PluginVersion = prov.PluginName, prov.PluginVersion
+	case product != "":
+		opts.MetadataSource = "b"
+	}
 }
 
 func commandAIModeState(ctx *cli.Context, args []string) (*aimode.AiConfig, bool) {
@@ -326,6 +361,9 @@ func Dispatch(ctx *cli.Context, rawArgs []string) error {
 		return err
 	}
 	host := &cliHost{ctx: ctx}
+	if len(rawArgs) > 0 {
+		host.product = rawArgs[0]
+	}
 
 	// Resolve the display language from the profile (which now reflects
 	// a command-line --language via OverwriteWithFlags), falling back to

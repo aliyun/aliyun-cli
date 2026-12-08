@@ -44,6 +44,16 @@ func PriceModeEnabled(flag bool) bool {
 	return v == "1" || strings.EqualFold(v, "true")
 }
 
+// PricingEndpointSource classifies where the pricing endpoint came from for
+// the User-Agent `ep` field: an explicitly configured pricing endpoint/host is
+// user-provided (`p`); the built-in pricing host is local resolution (`l`).
+func PricingEndpointSource() string {
+	if strings.TrimSpace(os.Getenv(pricingEndpointEnv)) != "" || strings.TrimSpace(os.Getenv(pricingHostEnv)) != "" {
+		return "p"
+	}
+	return "l"
+}
+
 // EstimateCost quotes the assembled call via CloudControl GetApiPrice
 // without invoking the target API. pricingContext is optional Key=Value
 // pairs from --estimate-cost-context.
@@ -51,11 +61,19 @@ func EstimateCost(ec *ExecContext, req *AssembledRequest, pricingContext map[str
 	if ec == nil || req == nil {
 		return "", fmt.Errorf("estimate-cost: missing request context")
 	}
+	// The quote dials the pricing service, not the product API, and is a
+	// separate logical call: refresh the UA with its own invocation id and the
+	// endpoint source actually used by the pricing client.
+	composeUserAgent := func() string {
+		ec.RefreshUserAgentForEndpoint(PricingEndpointSource())
+		return ComposeUserAgentWithPlugin(ec.CLIVersion, ec.MetadataPluginName, ec.MetadataPluginVersion, ec.UserAgent)
+	}
 	options := PricingClientOptions{
 		Credential: ec.Credential, Region: ec.Region,
 		ReadTimeout: ec.ReadTimeout, ConnectTimeout: ec.ConnectTimeout,
 		RetryCount: ec.RetryCount, SkipSecureVerify: ec.SkipSecureVerify,
-		UserAgent: ComposeUserAgentWithPlugin(ec.CLIVersion, ec.MetadataPluginName, ec.MetadataPluginVersion, ec.UserAgent),
+		UserAgent:     composeUserAgent(),
+		UserAgentFunc: composeUserAgent,
 	}
 	if options.ReadTimeout <= 0 {
 		options.ReadTimeout = 20 * time.Second

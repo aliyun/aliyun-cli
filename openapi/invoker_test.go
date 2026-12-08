@@ -15,6 +15,9 @@ package openapi
 
 import (
 	"bytes"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -264,4 +267,52 @@ func TestBuildDryRunInvokeMeta(t *testing.T) {
 	rest2.request.Version = "v1"
 	m3 := buildDryRunInvokeMeta(nil, rest2)
 	assert.Equal(t, "GET /instances", m3.API)
+}
+
+func TestBasicInvokerCustomUserAgentHeaderBecomesCustomerText(t *testing.T) {
+	cp := &config.Profile{
+		Mode:            config.AK,
+		AccessKeyId:     "akid",
+		AccessKeySecret: "aksecret",
+		RegionId:        "cn-hangzhou",
+	}
+	invoker := NewBasicInvoker(cp)
+	ctx := cli.NewCommandContext(new(bytes.Buffer), new(bytes.Buffer))
+	ctx.Flags().Add(config.NewRegionFlag())
+	ctx.Flags().Add(config.NewRegionIdFlag())
+	endpointflag := config.NewEndpointFlag()
+	endpointflag.SetAssigned(true)
+	endpointflag.SetValue("fixture.invalid")
+	ctx.Flags().Add(endpointflag)
+	versionflag := NewVersionFlag()
+	versionflag.SetAssigned(true)
+	versionflag.SetValue("2014-05-26")
+	ctx.Flags().Add(versionflag)
+	ctx.Flags().Add(NewHeaderFlag())
+	ctx.Flags().Add(config.NewSkipSecureVerify())
+	HeaderFlag(ctx.Flags()).SetValues([]string{"user-agent=team/blue (x)", "X-Test=1"})
+
+	product := &meta.Product{Code: "Ecs", Version: "2014-05-26"}
+	if err := invoker.Init(ctx, product); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+
+	request := invoker.getRequest()
+	assert.Empty(t, request.Headers["User-Agent"])
+	assert.Empty(t, request.Headers["user-agent"])
+	assert.Equal(t, "1", request.Headers["X-Test"])
+	request.Scheme = "https"
+
+	var got string
+	invoker.getClient().SetTransport(boundaryTransport(func(r *http.Request) (*http.Response, error) {
+		got = r.UserAgent()
+		return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+	}))
+	if _, err := invoker.getClient().Send(request); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+
+	assert.Contains(t, got, "acuc/0.1 (team/blue %28x%29)")
+	assert.Equal(t, 1, strings.Count(got, "acua/1.0.0 ("))
+	assert.NotContains(t, got, "team/blue (x)")
 }

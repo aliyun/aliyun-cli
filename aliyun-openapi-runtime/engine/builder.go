@@ -504,6 +504,9 @@ func buildExecContext(req Request, api *meta.API, res *argparser.Result) (*runti
 		ec.SkipSecureVerify = settings.SkipSecureVerify
 		ec.CLIVersion = settings.CLIVersion
 		ec.UserAgent = settings.UserAgent
+		ec.UserAgentFunc = settings.UserAgentFunc
+		ec.UserAgentForEndpoint = settings.UserAgentForEndpoint
+		ec.HostManagesUserAgentHeader = settings.HostManagesUserAgentHeader
 		ec.SignatureVersion = settings.SignatureVersion
 		ec.Transport = req.Host.TransportOptions()
 	}
@@ -516,6 +519,11 @@ func buildExecContext(req Request, api *meta.API, res *argparser.Result) (*runti
 			return nil, &CredentialError{Err: fmt.Errorf("resolve credential: %w", err)}
 		}
 		ec.Credential = credential
+		// Settings() ran before credential resolution, so the first block may
+		// describe what the profile promised (for example External `x,t`)
+		// rather than what the library built (`x,a`). Rebuild it once with the
+		// materialized provenance.
+		ec.RefreshUserAgent()
 	}
 	return ec, nil
 }
@@ -575,6 +583,8 @@ func (e *Engine) executeEstimateCost(out io.Writer, ec *runtime.ExecContext, res
 	if runtime.IsAPIDryRunRequested(assembled) {
 		callEC := *ec
 		callEC.DryRun = false
+		// The precheck is its own call; the quote below must not reuse its id.
+		callEC.RefreshUserAgent()
 		if _, callErr := e.executor.Execute(&callEC); callErr != nil && !runtime.IsDryRunPassError(callErr) {
 			return callErr
 		}

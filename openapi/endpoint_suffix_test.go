@@ -84,13 +84,19 @@ func TestOpenAPIEndpointSuffixOnWire(t *testing.T) {
 				calls++
 				require.Equal(t, want, r.URL.Host)
 				require.Equal(t, want, r.Host)
-				var authorization string
+				var authorization, userAgent string
 				for name, values := range r.Header {
 					if strings.EqualFold(name, "authorization") {
 						authorization = strings.Join(values, ",")
 					}
+					if strings.EqualFold(name, "user-agent") {
+						userAgent = strings.Join(values, ",")
+					}
 				}
 				require.NotEmpty(t, authorization)
+				// r=i runs on bundled API metadata, so ms must report baseline.
+				require.Contains(t, userAgent, "r=i")
+				require.Contains(t, userAgent, "ms=b")
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 			})}
 			h.openapiParams.SetAction("GetReport").SetVersion("2020-12-30").SetPathname("/").SetMethod("GET")

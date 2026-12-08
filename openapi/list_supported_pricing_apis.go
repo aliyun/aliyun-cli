@@ -21,6 +21,7 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/config"
 	"github.com/aliyun/aliyun-cli/v3/i18n"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 )
 
 // Cross-product enumeration: asks CloudControl ListSupportedPricingApis
@@ -173,7 +174,7 @@ type pagedListResponse struct {
 // (see paginateList) so tests can swap in a stub fetcher without standing up
 // an https server.
 func invokeListSupportedPricingApis(ctx *cli.Context, profile *config.Profile) (string, error) {
-	client, err := newPricingClient(ctx, profile)
+	client, err := newPricingClient(ctx, profile, uahost.RouteDedicated)
 	if err != nil {
 		return "", fmt.Errorf("init list-supported-pricing-apis client failed: %w", err)
 	}

@@ -13,9 +13,19 @@ import (
 type mcpCredentialSource func() (*credentialsv2.CredentialModel, error)
 
 func newCLICredentialSource(ctx *cli.Context) mcpCredentialSource {
+	source, _ := newCLICredentialSourceWithPath(ctx)
+	return source
+}
+
+// newCLICredentialSourceWithPath also reports the credential chain the source
+// last materialized. User-Agent attribution needs the inputs the credentials
+// library actually used (for example an External process returning an AK)
+// rather than the chain derived from the startup profile configuration.
+func newCLICredentialSourceWithPath(ctx *cli.Context) (mcpCredentialSource, func() []string) {
 	var cachedProfile config.Profile
 	var cachedCredential credentialsv2.Credential
-	return func() (*credentialsv2.CredentialModel, error) {
+	var resolvedPath []string
+	source := func() (*credentialsv2.CredentialModel, error) {
 		if ctx == nil {
 			return nil, fmt.Errorf("CLI context is required for MCP credential authentication")
 		}
@@ -30,16 +40,20 @@ func newCLICredentialSource(ctx *cli.Context) mcpCredentialSource {
 		}
 		credential := cachedCredential
 		// Native providers own their refresh cache; CLI snapshot resolvers must be evaluated again.
-		if !reusable || credential == nil || !reflect.DeepEqual(profile, cachedProfile) {
-			credential, err = resolveMCPProfileCredential(ctx, profile)
+		// The comparison uses the pre-resolution snapshot: resolving records the
+		// materialized chain on the profile, which must not look like a change.
+		loaded := profile
+		if !reusable || credential == nil || !reflect.DeepEqual(loaded, cachedProfile) {
+			credential, err = resolveMCPProfileCredential(ctx, &profile)
 			if err != nil {
 				return nil, err
 			}
-			cachedProfile, cachedCredential = profile, nil
+			cachedProfile, cachedCredential = loaded, nil
 			if reusable {
 				cachedCredential = credential
 			}
 		}
+		resolvedPath = profile.CredentialPath()
 		model, err := credential.GetCredential()
 		if err != nil {
 			return nil, fmt.Errorf("failed to retrieve MCP credential: %w", err)
@@ -48,6 +62,9 @@ func newCLICredentialSource(ctx *cli.Context) mcpCredentialSource {
 			return nil, err
 		}
 		return model, nil
+	}
+	return source, func() []string {
+		return append([]string(nil), resolvedPath...)
 	}
 }
 
@@ -62,7 +79,7 @@ func validateMCPProfileMode(mode config.AuthenticateMode) error {
 	}
 }
 
-func resolveMCPProfileCredential(ctx *cli.Context, profile config.Profile) (credentialsv2.Credential, error) {
+func resolveMCPProfileCredential(ctx *cli.Context, profile *config.Profile) (credentialsv2.Credential, error) {
 	if err := validateMCPProfileMode(profile.Mode); err != nil {
 		return nil, err
 	}

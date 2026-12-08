@@ -8,6 +8,7 @@ import (
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/cloudsso"
+	"github.com/aliyun/aliyun-cli/v3/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,6 +68,64 @@ func TestCredentialRefreshPropagatesConfigurationFailures(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A refresh replaces the whole STS triple with login-chain materials, so a
+// stale flag/env source marker must not survive it: the next read reuses the
+// fresh cache and must report the full login chain, not a mixed m.
+func TestRefreshDropsStaleMaterialSourcesForLaterCachedRead(t *testing.T) {
+	oldLoad, oldSave, oldExchange, oldRefresh := hookLoadOrCreateConfiguration, saveConfigurationFunc, exchangeFromOAuthFunc, tryRefreshStsTokenFunc
+	t.Cleanup(func() {
+		hookLoadOrCreateConfiguration, saveConfigurationFunc, exchangeFromOAuthFunc, tryRefreshStsTokenFunc = oldLoad, oldSave, oldExchange, oldRefresh
+	})
+	hookLoadOrCreateConfiguration = func(func(string) (*Configuration, error)) func(string) (*Configuration, error) {
+		return func(string) (*Configuration, error) { return &Configuration{}, nil }
+	}
+	saveConfigurationFunc = func(*cli.Context, *Configuration) error { return nil }
+
+	for _, mode := range []AuthenticateMode{OAuth, CloudSSO} {
+		t.Run(string(mode), func(t *testing.T) {
+			now := util.GetCurrentUnixTime()
+			exchangeFromOAuthFunc = func(_ io.Writer, p *Profile) error {
+				p.AccessKeyId, p.AccessKeySecret, p.StsToken = "fresh-ak", "fresh-sk", "fresh-token"
+				p.StsExpiration = now + 3600
+				return nil
+			}
+			tryRefreshStsTokenFunc = func(*string, *string, *string, *string, *http.Client) (*cloudsso.CloudCredentialResponse, error) {
+				return &cloudsso.CloudCredentialResponse{
+					AccessKeyId: "fresh-ak", AccessKeySecret: "fresh-sk",
+					SecurityToken: "fresh-token", ExpirationInt64: now + 3600,
+				}, nil
+			}
+
+			ctx := cli.NewCommandContext(io.Discard, io.Discard)
+			AddFlags(ctx.Flags())
+			flag := StsTokenFlag(ctx.Flags())
+			flag.SetAssigned(true)
+			flag.SetValue("flag-token")
+			profile := Profile{
+				Name: "refreshed", Mode: mode, StsExpiration: now - 60,
+				AccessKeyId: "cached-ak", AccessKeySecret: "cached-sk", StsToken: "cached-token",
+				CloudSSOSignInUrl: "https://signin.example", CloudSSOAccountId: "account",
+				CloudSSOAccessConfig: "config", CloudSSOAccessTokenExpire: now + 3600,
+			}
+			profile.OverwriteWithFlags(ctx)
+			require.Equal(t, "p", profile.sourceSTS, "flag token overlaid the cache before the refresh")
+
+			_, err := profile.GetCredential(ctx, nil)
+			require.NoError(t, err)
+			// Second read takes the cached branch after the refresh replaced the
+			// triple; the stale flag marker would otherwise report m,t.
+			_, err = profile.GetCredential(ctx, nil)
+			require.NoError(t, err)
+
+			want := []string{"c", "v", "t"}
+			if mode == CloudSSO {
+				want = []string{"c", "l", "t"}
+			}
+			require.Equal(t, want, profile.CredentialPath())
+		})
 	}
 }
 

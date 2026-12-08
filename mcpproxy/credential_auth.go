@@ -36,6 +36,9 @@ type credentialAuth struct {
 	region RegionType
 	client *http.Client
 	now    func() time.Time
+	// userAgent renders the call-level User-Agent (fresh invocation id) for
+	// each token acquisition. Nil keeps the SDK default.
+	userAgent func() string
 
 	mu        sync.Mutex
 	token     string
@@ -132,7 +135,7 @@ func (a *credentialAuth) exchange(startedAt time.Time) (string, time.Time, error
 	if credential == nil || strings.TrimSpace(dara.StringValue(credential.AccessKeyId)) == "" || strings.TrimSpace(dara.StringValue(credential.AccessKeySecret)) == "" || dara.StringValue(credential.BearerToken) != "" {
 		return "", time.Time{}, fmt.Errorf("MCP authentication requires an AccessKey ID and secret, with an optional STS token")
 	}
-	client, err := openapiClient.NewClient(&openapiutil.Config{
+	conf := &openapiutil.Config{
 		AccessKeyId:        credential.AccessKeyId,
 		AccessKeySecret:    credential.AccessKeySecret,
 		SecurityToken:      credential.SecurityToken,
@@ -142,7 +145,13 @@ func (a *credentialAuth) exchange(startedAt time.Time) (string, time.Time, error
 		ReadTimeout:        dara.Int(30000),
 		RetryOptions:       &dara.RetryOptions{Retryable: false, MaxAttempts: 1},
 		HttpClient:         credentialHTTPClient{a.client},
-	})
+	}
+	if a.userAgent != nil {
+		if ua := a.userAgent(); ua != "" {
+			conf.UserAgent = dara.String(ua)
+		}
+	}
+	client, err := openapiClient.NewClient(conf)
 	if err != nil {
 		return "", time.Time{}, fmt.Errorf("failed to initialize MCP credential authentication")
 	}

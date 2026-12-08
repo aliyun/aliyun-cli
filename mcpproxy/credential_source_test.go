@@ -22,6 +22,7 @@ import (
 	"github.com/alibabacloud-go/tea/tea"
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/config"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 	credentialsv2 "github.com/aliyun/credentials-go/credentials"
 	"github.com/stretchr/testify/require"
 )
@@ -296,6 +297,35 @@ func TestCLICredentialSourceRerunsExternalProcess(t *testing.T) {
 		require.Nil(t, model)
 		require.NotContains(t, err.Error(), "test-bearer")
 	}
+}
+
+func TestCLICredentialSourceReportsResolvedChain(t *testing.T) {
+	ctx := newMCPCredentialTestContext(t)
+	t.Setenv("MCP_CREDENTIAL_PROCESS_HELPER", "1")
+	fixture := filepath.Join(t.TempDir(), "credential.json")
+	profile := mcpTestAKProfile("default", "unused")
+	profile.Mode = config.External
+	profile.ProcessCommand = strconv.Quote(os.Args[0]) + " -test.run=^TestMCPCredentialProcessHelper$ -- " + strconv.Quote(fixture)
+	writeMCPCredentialTestConfig(t, ctx, profile)
+	data, err := json.Marshal(mcpTestAKProfile("default", "external-key"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(fixture, data, 0600))
+
+	source, credentialPath := newCLICredentialSourceWithPath(ctx)
+	// The startup configuration only knows it runs an External process; the
+	// process itself printed static AK material.
+	require.Equal(t, []string{"x", "t"}, profile.CredentialPath())
+	model, err := source()
+	require.NoError(t, err)
+	require.Equal(t, "external-key", tea.StringValue(model.AccessKeyId))
+	require.Equal(t, []string{"x", "a"}, credentialPath())
+
+	ua := uahost.BuildFull(ctx, &profile, uahost.Options{
+		Route:          uahost.RouteDedicated,
+		EndpointSource: "l",
+		CredentialPath: credentialPath(),
+	})
+	require.Contains(t, ua, "cp=x,a")
 }
 
 func TestCLICredentialSourceResolvesRoleAndOIDC(t *testing.T) {
@@ -591,7 +621,7 @@ func TestCLICredentialSourceErrors(t *testing.T) {
 		t.Run(string(mode), func(t *testing.T) {
 			profile := mcpTestAKProfile("default", "key")
 			profile.Mode = mode
-			_, err := resolveMCPProfileCredential(nil, profile)
+			_, err := resolveMCPProfileCredential(nil, &profile)
 			require.ErrorContains(t, err, "not supported")
 		})
 	}
@@ -601,7 +631,7 @@ func TestCLICredentialSourceErrors(t *testing.T) {
 			t.Setenv("ALIBABA_CLOUD_ECS_METADATA_DISABLED", "true")
 			profile := mcpTestAKProfile("default", "key")
 			profile.Mode = mode
-			_, err := resolveMCPProfileCredential(ctx, profile)
+			_, err := resolveMCPProfileCredential(ctx, &profile)
 			require.ErrorContains(t, err, "IMDS credentials is disabled")
 		})
 	}
@@ -611,14 +641,14 @@ func TestCLICredentialSourceErrors(t *testing.T) {
 		profile.Mode = config.RsaKeyPair
 		profile.PrivateKey = filepath.Join(t.TempDir(), "missing-private-key")
 		profile.KeyPairName = "key-pair"
-		_, err := resolveMCPProfileCredential(ctx, profile)
+		_, err := resolveMCPProfileCredential(ctx, &profile)
 		require.ErrorContains(t, err, "failed to resolve MCP credential")
 		require.ErrorContains(t, err, "PrivateKeyFile")
 	})
 	t.Run("incomplete STS profile", func(t *testing.T) {
 		profile := mcpTestAKProfile("default", "key")
 		profile.Mode = config.StsToken
-		_, err := resolveMCPProfileCredential(nil, profile)
+		_, err := resolveMCPProfileCredential(nil, &profile)
 		require.ErrorContains(t, err, "invalid MCP credential profile")
 	})
 }

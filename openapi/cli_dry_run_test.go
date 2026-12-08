@@ -1006,6 +1006,91 @@ func TestProcessInvoke_CliDryRunJson_RPC(t *testing.T) {
 	assert.Equal(t, "ecs.cn-hangzhou.aliyuncs.com", parsed.Endpoint)
 }
 
+func newLegacyDryRunInvoker(t *testing.T, headerValues ...string) (*cli.Context, *bytes.Buffer, Invoker) {
+	t.Helper()
+	cp := &config.Profile{
+		Mode:            config.AuthenticateMode("AK"),
+		AccessKeyId:     "akid",
+		AccessKeySecret: "aksecret",
+		RegionId:        "cn-hangzhou",
+	}
+	inv := NewBasicInvoker(cp)
+	stdout := new(bytes.Buffer)
+	ctx := cli.NewCommandContext(stdout, new(bytes.Buffer))
+
+	skip := config.NewSkipSecureVerify()
+	skip.SetAssigned(true)
+	ctx.Flags().Add(skip)
+
+	region := config.NewRegionFlag()
+	region.SetAssigned(true)
+	region.SetValue("cn-hangzhou")
+	ctx.Flags().Add(region)
+	ctx.Flags().Add(config.NewRegionIdFlag())
+
+	endpoint := config.NewEndpointFlag()
+	endpoint.SetAssigned(true)
+	endpoint.SetValue("ecs.cn-hangzhou.aliyuncs.com")
+	ctx.Flags().Add(endpoint)
+
+	version := NewVersionFlag()
+	version.SetAssigned(true)
+	version.SetValue("2014-05-26")
+	ctx.Flags().Add(version)
+
+	header := NewHeaderFlag()
+	header.SetValues(headerValues)
+	ctx.Flags().Add(header)
+
+	dry := NewCliDryRunFlag()
+	dry.SetAssigned(true)
+	ctx.Flags().Add(dry)
+
+	product := &meta.Product{Code: "Ecs", Version: "2014-05-26", ApiStyle: "rpc"}
+	if err := inv.Init(ctx, product); err != nil {
+		t.Fatalf("init: %v", err)
+	}
+	return ctx, stdout, &RpcInvoker{BasicInvoker: inv}
+}
+
+func TestLegacyDryRunPreviewKeepsExplicitUserAgent(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		header string
+	}{
+		{name: "canonical", header: "User-Agent=review-marker"},
+		{name: "lowercase", header: "user-agent=review-marker"},
+		{name: "padded name", header: " User-Agent =review-marker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := strings.TrimSpace(strings.SplitN(tc.header, "=", 2)[0])
+
+			ctx, stdout, inv := newLegacyDryRunInvoker(t, tc.header)
+			assert.NoError(t, processCliDryRun(ctx, inv))
+			assert.Contains(t, stdout.String(), "Headers:")
+			assert.Contains(t, stdout.String(), key+": review-marker")
+
+			ctx, stdout, inv = newLegacyDryRunInvoker(t, tc.header)
+			assert.NoError(t, processCliDryRunJson(ctx, inv))
+			var parsed CliDryRunOutput
+			assert.Nil(t, json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &parsed))
+			assert.Equal(t, "review-marker", parsed.Headers[key])
+		})
+	}
+}
+
+func TestLegacyDryRunPreviewKeepsOtherHeaders(t *testing.T) {
+	ctx, stdout, inv := newLegacyDryRunInvoker(t, "X-Custom=kept")
+	assert.NoError(t, processCliDryRun(ctx, inv))
+	assert.Contains(t, stdout.String(), "X-Custom: kept")
+
+	ctx, stdout, inv = newLegacyDryRunInvoker(t, "X-Custom=kept")
+	assert.NoError(t, processCliDryRunJson(ctx, inv))
+	var parsed CliDryRunOutput
+	assert.Nil(t, json.Unmarshal([]byte(strings.TrimSpace(stdout.String())), &parsed))
+	assert.Equal(t, "kept", parsed.Headers["X-Custom"])
+}
+
 func TestClientDryRunJSONWithoutCredentialsMasksRequestSecrets(t *testing.T) {
 	t.Setenv("ALIBABA_CLOUD_IGNORE_PROFILE", "TRUE")
 

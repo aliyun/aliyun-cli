@@ -158,3 +158,41 @@ func checkHttpMethod(s string) (string, bool) {
 	}
 	return "", false
 }
+
+// resolveRESTfulAPIMethod returns the single HTTP method to use for the
+// two-argument RESTful form. The canonical top-level method can list several
+// candidates (for example "GET|POST"); in that case operation.method in the
+// same API definition names the concrete operation method. A valid single
+// value is returned unchanged, and a multi-value definition without a usable
+// operation.method is rejected instead of guessing a candidate.
+func resolveRESTfulAPIMethod(api *canonicalmeta.API) (string, error) {
+	if api == nil {
+		return "", nil
+	}
+	if method, ok := checkHttpMethod(strings.TrimSpace(api.Method)); ok {
+		return method, nil
+	}
+	candidates := splitRESTfulMethods(api.Method)
+	if len(candidates) < 2 {
+		// Not a multi-candidate definition: keep the existing behavior and let
+		// the caller's validator report the original method.
+		return api.Method, nil
+	}
+	if api.Operation != nil {
+		if method, ok := checkHttpMethod(strings.TrimSpace(api.Operation.Method)); ok && containsString(candidates, method) {
+			return method, nil
+		}
+	}
+	return "", fmt.Errorf("api %q declares multiple HTTP methods (%s) but has no valid operation.method", api.Name, api.Method)
+}
+
+func splitRESTfulMethods(method string) []string {
+	parts := strings.Split(method, "|")
+	methods := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if trimmed := strings.ToUpper(strings.TrimSpace(part)); trimmed != "" {
+			methods = append(methods, trimmed)
+		}
+	}
+	return methods
+}

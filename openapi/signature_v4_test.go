@@ -124,8 +124,9 @@ func TestGetOpenapiClientSlsUsesSignatureV4(t *testing.T) {
 	assert.Equal(t, config.SignatureVersionV4, tea.StringValue(client.SignatureVersion))
 	assert.Equal(t, "cn-hangzhou.log.aliyuncs.com", tea.StringValue(client.Endpoint))
 	// SLS keeps its own gateway SPI; V4 is selected via SignatureVersion only.
-	_, ok := client.Spi.(*slsgateway.Client)
+	gw, ok := client.Spi.(*slsgateway.Client)
 	assert.True(t, ok, "SLS must keep slsgateway.Client under signature V4")
+	assert.NotEmpty(t, gw.ReqBodyCompressType["PutLogs"], "SLS gateway must be initialized via NewClient")
 	assert.Empty(t, tea.StringValue(client.ProductId))
 }
 

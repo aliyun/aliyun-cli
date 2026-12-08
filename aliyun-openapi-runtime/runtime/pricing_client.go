@@ -45,6 +45,10 @@ type PricingClientOptions struct {
 	RetryCount                  int // retries after the first attempt, as in the CLI profile
 	SkipSecureVerify            bool
 	UserAgent                   string
+	// UserAgentFunc, when non-nil, is evaluated once per pricing request so
+	// each page/token call carries a fresh invocation id. Retries inside one
+	// request keep the value stamped at call start.
+	UserAgentFunc func() string
 }
 
 // PricingRequest identifies an API to quote without executing it.
@@ -58,9 +62,10 @@ type PricingRequest struct {
 
 // PricingClient is shared by the main CLI and metadata plugins.
 type PricingClient struct {
-	client  *openapi.Client
-	runtime *dara.RuntimeOptions
-	retries int
+	client     *openapi.Client
+	runtime    *dara.RuntimeOptions
+	retries    int
+	userAgentF func() string
 }
 
 func NewPricingClient(options PricingClientOptions) (*PricingClient, error) {
@@ -111,9 +116,10 @@ func newPricingClient(options PricingClientOptions, createClient func(*openapi.C
 		}}
 	}
 	return &PricingClient{
-		client:  client,
-		runtime: &dara.RuntimeOptions{IgnoreSSL: tea.Bool(options.SkipSecureVerify)},
-		retries: options.RetryCount,
+		client:     client,
+		runtime:    &dara.RuntimeOptions{IgnoreSSL: tea.Bool(options.SkipSecureVerify)},
+		retries:    options.RetryCount,
+		userAgentF: options.UserAgentFunc,
 	}, nil
 }
 
@@ -198,6 +204,13 @@ func (c *PricingClient) ListSupportedAPIs(nextToken string) (string, error) {
 }
 
 func (c *PricingClient) call(action, method, path string, query map[string]*string, body any) (string, error) {
+	// One UA per logical call: retries below reuse it, the next page/token
+	// request recomputes it.
+	if c.userAgentF != nil {
+		if ua := c.userAgentF(); ua != "" {
+			c.client.UserAgent = tea.String(ua)
+		}
+	}
 	headers := map[string]*string{}
 	params := &openapi.Params{
 		Action: tea.String(action), Version: tea.String(pricingApiVersion),

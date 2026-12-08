@@ -84,7 +84,7 @@ func TestDetectAgentName_QwenWorkAndQoder(t *testing.T) {
 		{
 			name: "legacy integration product allows proposal fallback",
 			envs: map[string]string{"QODER_WORK_INTEGRATION_PRODUCT": "qwenwork", "AGENT": "1"},
-			want: "1",
+			want: agentProposalName,
 		},
 		{
 			name: "QwenWork base URL takes priority over Qoder markers",
@@ -145,6 +145,27 @@ func TestDetectAgentName_EmptyValueIgnored(t *testing.T) {
 	snapshotAndUnsetAgentEnvs(t)
 	_ = os.Setenv("CURSOR_AGENT", "")
 	assert.Equal(t, "", DetectAgentName())
+}
+
+func TestDetectAgentName_OpenAgent(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	t.Setenv("ALIBABA_CLOUD_OPEN_AGENT", "1")
+	assert.Equal(t, "openagent", DetectAgentName())
+	assert.Equal(t, "Agent/openagent", GetAgentUserAgentSegment())
+	assert.Equal(t, []string{"n"}, DetectAgentCodes(),
+		"OpenAgent 命中时结构化 a 字段编码为 n")
+}
+
+func TestDetectAgentName_OpenAgentEmptyOrUnsetIgnored(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	assert.Equal(t, "", DetectAgentName(), "未设置时不应命中 OpenAgent")
+	assert.NotContains(t, DetectAgentCodes(), "n")
+	_ = os.Setenv("ALIBABA_CLOUD_OPEN_AGENT", "")
+	assert.Equal(t, "", DetectAgentName(), "空值不应命中 OpenAgent")
+	assert.NotContains(t, DetectAgentCodes(), "n")
+	_ = os.Setenv("ALIBABA_CLOUD_OPEN_AGENT", "   ")
+	assert.Equal(t, "", DetectAgentName(), "仅空白不应命中 OpenAgent")
+	assert.NotContains(t, DetectAgentCodes(), "n")
 }
 
 func TestDetectAgentName_SpecificEnvWinsOverProposal(t *testing.T) {
@@ -228,4 +249,54 @@ func TestMergeAgentSegmentIntoPluginEnvs_RuntimeEnvWinsOverParent(t *testing.T) 
 	MergeAgentSegmentIntoPluginEnvs(envs)
 	assert.Equal(t, "from-runtime Agent/cursor", envs[sysconfig.EnvUserAgent],
 		"envs 中已有值时优先使用 envs 中的值")
+}
+
+func TestDetectAgentCodes_SingleAndGeneric(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	assert.Equal(t, []string{"u"}, DetectAgentCodes())
+	_ = os.Setenv(agentEnvProposal, "1")
+	assert.Equal(t, []string{"g"}, DetectAgentCodes())
+	_ = os.Setenv("KIRO_SESSION_ID", "1")
+	assert.Equal(t, []string{"v"}, DetectAgentCodes(), "concrete match suppresses generic")
+}
+
+func TestDetectAgentCodes_AllMatchesSorted(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	_ = os.Setenv("CURSOR_AGENT", "1")
+	_ = os.Setenv("KIRO_SESSION_ID", "1")
+	_ = os.Setenv("ANTIGRAVITY_AGENT", "1")
+	_ = os.Setenv("AGENT", "1")
+	assert.Equal(t, []string{"c", "e", "v"}, DetectAgentCodes())
+}
+
+func TestDetectAgentCodes_ClaudeCodeAliases(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	_ = os.Setenv("CLAUDECODE", "1")
+	_ = os.Setenv("CLAUDE_CODE", "1")
+	assert.Equal(t, []string{"b"}, DetectAgentCodes())
+}
+
+func TestDetectAgentCodes_QwenWork(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	for _, env := range []string{"QWENWORK_BASE_URL", "QODERWORK_EXECUTION_ENV"} {
+		t.Run(env, func(t *testing.T) {
+			snapshotAndUnsetAgentEnvs(t)
+			_ = os.Setenv(env, "1")
+			assert.Equal(t, []string{"y"}, DetectAgentCodes())
+		})
+	}
+}
+
+func TestDetectAgentCodes_LegacyIntegrationProductIgnored(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	_ = os.Setenv("QODER_WORK_INTEGRATION_PRODUCT", "qwenwork")
+	assert.Equal(t, []string{"u"}, DetectAgentCodes(),
+		"QODER_WORK_INTEGRATION_PRODUCT must not identify the agent as qoder")
+}
+
+func TestDetectAgentCodes_DedupesRulesSharingCode(t *testing.T) {
+	snapshotAndUnsetAgentEnvs(t)
+	_ = os.Setenv("QODERCN_CLI", "1")
+	_ = os.Setenv("QODER_CLI", "1")
+	assert.Equal(t, []string{"r"}, DetectAgentCodes(), "two matched rules with the same code are reported once")
 }

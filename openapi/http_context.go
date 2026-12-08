@@ -14,6 +14,7 @@
 package openapi
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -21,7 +22,6 @@ import (
 	"io"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -39,7 +39,7 @@ import (
 	slsUtils "github.com/aliyun/aliyun-cli/v3/sls"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/otel"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/throttlingretry"
-	"github.com/aliyun/aliyun-cli/v3/util"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 	"github.com/aliyun/aliyun-openapi-runtime/endpoint"
 	runtimemeta "github.com/aliyun/aliyun-openapi-runtime/meta"
 )
@@ -71,6 +71,13 @@ func GetOpenapiClient(cp *config.Profile, ctx *cli.Context, product *meta.Produc
 	if err != nil {
 		return
 	}
+	// Resolve provenance on the materialized profile: an external provider can
+	// write cp.Endpoint, and the client below then dials that explicit endpoint,
+	// so `ep` must follow the post-resolution value.
+	endpointSource := uahost.EndpointSource(ctx, cp, product)
+	// Read the chain after materialization so the recorded env-filled and
+	// external-output types are used, not a pre-resolution guess.
+	credentialPath := cp.CredentialPath()
 	if err = cp.ValidateSignatureVersion(); err != nil {
 		return nil, err
 	}
@@ -110,14 +117,13 @@ func GetOpenapiClient(cp *config.Profile, ctx *cli.Context, product *meta.Produc
 		}
 	}
 
-	ua := util.GetAliyunCliUserAgent()
-	if v, ok := UserAgentFlag(ctx.Flags()).GetValue(); ok {
-		ua += " " + util.SanitizeUserAgent(v)
-	}
-	if suf := aiModeSuffixForContext(ctx); suf != "" {
-		ua += " " + suf
-	}
-	conf.SetUserAgent(ua)
+	conf.SetUserAgent(uahost.BuildFull(ctx, cp, uahost.Options{
+		Route:          uahost.RouteInner,
+		EndpointSource: endpointSource,
+		Features:       uahost.Features(ctx),
+		MetadataSource: "b",
+		CredentialPath: credentialPath,
+	}))
 
 	if cp.ReadTimeout > 0 {
 		conf.SetReadTimeout(cp.ReadTimeout * 1000)
@@ -135,9 +141,21 @@ func GetOpenapiClient(cp *config.Profile, ctx *cli.Context, product *meta.Produc
 	client.DisableSDKError = tea.Bool(true)
 	isSls := strings.EqualFold(product.Code, "sls")
 	if isSls {
-		// SLS gateway handles host management and implements ACS4 when
-		// SignatureVersion=v4 (see alibabacloud-gateway-sls); do not swap in POP.
-		client.Spi = &slsgateway.Client{}
+		// The SLS gateway dereferences the credential while signing, so an
+		// Anonymous profile (nil credential) would panic before any request.
+		// Key on the actual profile mode: BearerToken with a custom header also
+		// reports AuthType "Anonymous" but resolves a non-nil credential.
+		if cp.Mode == config.Anonymous && credential == nil {
+			return nil, fmt.Errorf("the SLS gateway used by aliyun CLI requires credentials for this request. Please switch from Anonymous mode to a profile with credentials (e.g. run `aliyun configure`)")
+		}
+		// SLS gateway handles host management, PutLogs protobuf/compression, and
+		// implements ACS4 when SignatureVersion=v4 (see alibabacloud-gateway-sls);
+		// do not swap in POP.
+		gateway, gerr := slsgateway.NewClient()
+		if gerr != nil {
+			return nil, fmt.Errorf("init sls gateway failed, %s", gerr)
+		}
+		client.Spi = gateway
 		return client, nil
 	}
 	if useV4 {
@@ -254,6 +272,9 @@ type HttpContext struct {
 	openapiParams   *openapiClient.Params
 	openapiResponse map[string]any
 	product         *meta.Product
+	uaBuilder       func() string
+	endpointSource  string
+	credentialPath  []string
 
 	throttlingRetryConfig *throttlingretry.Config
 }
@@ -299,9 +320,22 @@ func (a *HttpContext) Init(ctx *cli.Context, product *meta.Product) error {
 	if v, ok := config.EndpointFlag(ctx.Flags()).GetValue(); ok {
 		a.openapiRequest.EndpointOverride = tea.String(endpoint.WithSuffix(v))
 	}
+	var headerCustom []string
 	if ctx.Flags() != nil && HeaderFlag(ctx.Flags()) != nil {
 		for _, s := range HeaderFlag(ctx.Flags()).GetValues() {
 			if k, v, ok := cli.SplitStringWithPrefix(s, "="); ok {
+				if strings.EqualFold(k, "user-agent") {
+					// A custom User-Agent is customer text, never an override of
+					// the generated official block.
+					headerCustom = append(headerCustom, v)
+					if dryRun {
+						// Dry-run renders the assembled request without a client,
+						// so keep the explicit header visible instead of dropping
+						// what the user asked for.
+						a.openapiRequest.Headers[k] = tea.String(v)
+					}
+					continue
+				}
 				a.openapiRequest.Headers[k] = tea.String(v)
 			} else {
 				return &InvalidHeaderError{
@@ -321,6 +355,24 @@ func (a *HttpContext) Init(ctx *cli.Context, product *meta.Product) error {
 	if err != nil {
 		return fmt.Errorf("init openapi client failed, %s", err)
 	}
+	// GetOpenapiClient resolves credentials, so read the endpoint provenance
+	// after it: an External provider may have supplied the endpoint this
+	// client actually dials, which makes `ep` explicit.
+	a.endpointSource = uahost.EndpointSource(ctx, a.profile, product)
+	a.credentialPath = a.profile.CredentialPath()
+	uaOptions := uahost.Options{
+		Route:          uahost.RouteInner,
+		EndpointSource: a.endpointSource,
+		Features:       uahost.Features(ctx),
+		MetadataSource: "b",
+		CredentialPath: a.credentialPath,
+	}
+	if len(headerCustom) > 0 {
+		uaOptions.ExtraCustomTexts = headerCustom
+	}
+	a.uaBuilder = func() string {
+		return uahost.BuildFull(ctx, a.profile, uaOptions)
+	}
 	a.profile.InjectBearerTokenHeader(a.openapiRequest.Headers)
 	otel.InjectTeaHeaders(a.openapiRequest.Headers)
 	// 注：sls 等自建网关产品已在 selfBuiltGatewayProducts 中，下面的调用对它会直接跳过。
@@ -331,6 +383,7 @@ func (a *HttpContext) Init(ctx *cli.Context, product *meta.Product) error {
 }
 
 func (a *HttpContext) Call() error {
+	a.refreshUserAgent()
 	cfg := a.throttlingRetryConfig
 	if cfg == nil {
 		cfg = throttlingretry.Default()
@@ -361,6 +414,14 @@ func (a *HttpContext) Call() error {
 		time.Sleep(time.Duration(delayMS) * time.Millisecond)
 		retried = true
 	}
+}
+
+// refreshUserAgent rebuilds the official block for this invocation.
+func (a *HttpContext) refreshUserAgent() {
+	if a.openapiClient == nil || a.uaBuilder == nil {
+		return
+	}
+	a.openapiClient.UserAgent = tea.String(a.uaBuilder())
 }
 
 var httpContextExecuteFunc = func(a *HttpContext) (map[string]interface{}, error) {
@@ -416,41 +477,135 @@ func (a *OpenapiContext) ProcessHeaders(ctx *cli.Context) error {
 	return nil
 }
 
-func (a *OpenapiContext) ProcessPutLogsBody(ctx *cli.Context) error {
-	var body []byte
-	if v, ok := BodyFlag(ctx.Flags()).GetValue(); ok {
-		body = []byte(v)
+func decodePutLogsJSONObject(data []byte) (map[string]interface{}, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	var obj map[string]interface{}
+	if err := dec.Decode(&obj); err != nil {
+		return nil, fmt.Errorf("parse json failed: %v", err)
+	}
+	if obj == nil {
+		return nil, fmt.Errorf("parse json failed: body must be a JSON object")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, fmt.Errorf("parse json failed: unexpected trailing content")
+	}
+	return obj, nil
+}
+
+func canonicalizeMapKey(m map[string]interface{}, target string, aliases ...string) {
+	if _, ok := m[target]; ok || len(m) == 0 {
+		return
+	}
+	var sortedKeys []string
+	candidates := make([]string, 0, 1+len(aliases))
+	candidates = append(candidates, target)
+	candidates = append(candidates, aliases...)
+	for _, name := range candidates {
+		if v, ok := m[name]; ok {
+			m[target] = v
+			delete(m, name)
+			return
+		}
+		if sortedKeys == nil {
+			sortedKeys = make([]string, 0, len(m))
+			for k := range m {
+				sortedKeys = append(sortedKeys, k)
+			}
+			sort.Strings(sortedKeys)
+		}
+		for _, k := range sortedKeys {
+			if strings.EqualFold(k, name) {
+				m[target] = m[k]
+				delete(m, k)
+				return
+			}
+		}
+	}
+}
+
+func deleteIfNil(m map[string]interface{}, key string) {
+	if v, ok := m[key]; ok && v == nil {
+		delete(m, key)
+	}
+}
+
+func normalizePutLogsKeyValueList(raw any) {
+	items, ok := raw.([]interface{})
+	if !ok {
+		return
+	}
+	for _, item := range items {
+		kv, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		canonicalizeMapKey(kv, "Key")
+		canonicalizeMapKey(kv, "Value")
+	}
+}
+
+// normalizePutLogsBody prepares a PutLogs JSON body for alibabacloud-gateway-sls,
+// which serializes a map[string]interface{} (with json.Number timestamps) to
+// protobuf and handles compression. Legacy CLI input used "Logs" instead of
+// "LogItems", matched field names case-insensitively, and ignored explicit JSON
+// null on optional fields (Topic, Source, LogTags, TimeNs), so normalize those
+// before delegating to the gateway.
+func normalizePutLogsBody(body any) (any, error) {
+	if body == nil {
+		return nil, nil
 	}
 
-	if v, ok := BodyFileFlag(ctx.Flags()).GetValue(); ok && strings.TrimSpace(v) != "" {
-		buf, err := os.ReadFile(v)
+	var logGroup map[string]interface{}
+	switch v := body.(type) {
+	case []byte:
+		var err error
+		logGroup, err = decodePutLogsJSONObject(v)
 		if err != nil {
-			return &InvalidBodyFileError{Path: v, Err: fmt.Errorf("--body-file: %w", err)}
+			return nil, err
 		}
-		body = buf
+	case string:
+		var err error
+		logGroup, err = decodePutLogsJSONObject([]byte(v))
+		if err != nil {
+			return nil, err
+		}
+	case map[string]interface{}:
+		logGroup = v
+	default:
+		return body, nil
 	}
-	if body == nil {
-		return fmt.Errorf("no logs provided, please check the input")
+
+	canonicalizeMapKey(logGroup, "Topic")
+	deleteIfNil(logGroup, "Topic")
+	canonicalizeMapKey(logGroup, "Source")
+	deleteIfNil(logGroup, "Source")
+	canonicalizeMapKey(logGroup, "LogTags")
+	deleteIfNil(logGroup, "LogTags")
+	if tags, ok := logGroup["LogTags"]; ok {
+		normalizePutLogsKeyValueList(tags)
 	}
-	compressedData, rawSize, err := slsUtils.PreparePutLogsData(body)
-	if err != nil {
-		return err
+	canonicalizeMapKey(logGroup, "LogItems", "Logs")
+	if logItems, ok := logGroup["LogItems"].([]interface{}); ok {
+		for _, rawItem := range logItems {
+			item, ok := rawItem.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			canonicalizeMapKey(item, "Time")
+			canonicalizeMapKey(item, "TimeNs")
+			deleteIfNil(item, "TimeNs")
+			canonicalizeMapKey(item, "Contents")
+			if contents, ok := item["Contents"]; ok {
+				normalizePutLogsKeyValueList(contents)
+			}
+		}
 	}
-	if len(compressedData) > 10*1024*1024 {
-		return fmt.Errorf("log group size is too large, exceed 10MB")
-	}
-	a.openapiRequest.Headers["content-type"] = tea.String("application/x-protobuf")
-	a.openapiRequest.Headers["x-log-bodyrawsize"] = tea.String(strconv.Itoa(rawSize))
-	a.openapiRequest.Headers["x-log-compresstype"] = tea.String("lz4")
-	a.openapiParams.ReqBodyType = tea.String("binary")
-	a.openapiRequest.SetBody(compressedData)
-	return nil
+	return logGroup, nil
 }
 
 func (a *OpenapiContext) ProcessBody(ctx *cli.Context) error {
-	if a.product.GetLowerCode() == "sls" && a.api.Name == "PutLogs" {
-		return a.ProcessPutLogsBody(ctx)
-	}
 	if v, ok := BodyFlag(ctx.Flags()).GetValue(); ok {
 		a.openapiRequest.SetBody([]byte(v))
 	}
@@ -487,6 +642,15 @@ func (a *OpenapiContext) ProcessBody(ctx *cli.Context) error {
 		if a.openapiParams != nil && tea.StringValue(a.openapiParams.Style) == "RPC" {
 			a.openapiParams.ReqBodyType = tea.String("formData")
 		}
+	}
+
+	// for sls PutLogs
+	if a.product != nil && a.product.GetLowerCode() == "sls" && a.api != nil && a.api.Name == "PutLogs" && a.openapiRequest != nil {
+		normalized, err := normalizePutLogsBody(a.openapiRequest.Body)
+		if err != nil {
+			return err
+		}
+		a.openapiRequest.Body = normalized
 	}
 
 	return nil
@@ -676,16 +840,52 @@ func (a *OpenapiContext) RequestProcessors(ctx *cli.Context) error {
 	return a.checkRequiredParameters(ctx)
 }
 
-func (a *OpenapiContext) CheckResponseForPullLogs(response map[string]any) (string, error) {
-	responseBody := response["body"]
-	bodyStr, ok := responseBody.(string)
-	if !ok {
-		return "", fmt.Errorf("invalid response body for pulllogs parsing, please check")
+func getResponseHeaderString(headers any, key string) string {
+	switch h := headers.(type) {
+	case map[string]*string:
+		if v, ok := h[key]; ok {
+			return tea.StringValue(v)
+		}
+		for k, v := range h {
+			if strings.EqualFold(k, key) {
+				return tea.StringValue(v)
+			}
+		}
+	case map[string]string:
+		if v, ok := h[key]; ok {
+			return v
+		}
+		for k, v := range h {
+			if strings.EqualFold(k, key) {
+				return v
+			}
+		}
+	case map[string]any:
+		if v, ok := h[key]; ok && v != nil {
+			return fmt.Sprintf("%v", v)
+		}
+		for k, v := range h {
+			if strings.EqualFold(k, key) && v != nil {
+				return fmt.Sprintf("%v", v)
+			}
+		}
 	}
+	return ""
+}
 
-	bodyBytes, err := base64.StdEncoding.DecodeString(bodyStr)
-	if err != nil {
-		return "", err
+func (a *OpenapiContext) CheckResponseForPullLogs(response map[string]any) (string, error) {
+	var bodyBytes []byte
+	switch v := response["body"].(type) {
+	case []byte:
+		bodyBytes = v
+	case string:
+		var err error
+		bodyBytes, err = base64.StdEncoding.DecodeString(v)
+		if err != nil {
+			return "", err
+		}
+	default:
+		return "", fmt.Errorf("invalid response body for pulllogs parsing, please check")
 	}
 	if len(bodyBytes) == 0 {
 		return "", nil
@@ -695,9 +895,8 @@ func (a *OpenapiContext) CheckResponseForPullLogs(response map[string]any) (stri
 		return "", err
 	}
 	// extract count and next cursor from headers
-	responseHeaders := response["headers"].(map[string]any)
-	fmt.Printf("count: %s\n", responseHeaders["x-log-count"])
-	fmt.Printf("next_cursor: %s\n", responseHeaders["x-log-cursor"])
+	fmt.Printf("count: %s\n", getResponseHeaderString(response["headers"], "x-log-count"))
+	fmt.Printf("next_cursor: %s\n", getResponseHeaderString(response["headers"], "x-log-cursor"))
 
 	return string(result), nil
 }
@@ -723,6 +922,7 @@ func (a *OpenapiContext) IsSSE() bool {
 // CallSSE invokes an SSE API and streams each event's data to w as it arrives.
 // It returns once the stream ends or on the first transport/server error.
 func (a *OpenapiContext) CallSSE(w io.Writer) error {
+	a.refreshUserAgent()
 	yield := make(chan *openapiClient.SSEResponse)
 	// buffered so the producer can report a terminal error without blocking on
 	// an unbuffered send while we are still draining events.
