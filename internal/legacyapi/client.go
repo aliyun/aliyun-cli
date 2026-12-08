@@ -37,6 +37,7 @@ type Client struct {
 	readTimeout, connectTimeout                         time.Duration
 	insecure                                            bool
 	userAgent                                           []string
+	uaBlock                                             func() string
 	transport                                           http.RoundTripper
 }
 
@@ -73,6 +74,12 @@ func (c *Client) AppendUserAgent(key, value string) {
 // without "/" must not gain a trailing slash.
 func (c *Client) AppendUserAgentToken(token string) {
 	c.userAgent = append(c.userAgent, token)
+}
+
+// SetUserAgentBlock installs the User-Agent 1.0.0 official/customer block
+// builder. The block is appended after legacy segments for every request.
+func (c *Client) SetUserAgentBlock(fn func() string) {
+	c.uaBlock = fn
 }
 
 func (c *Client) Send(r *Request) (*Response, error) {
@@ -547,7 +554,11 @@ func (c *Client) agent() string {
 	for _, segment := range c.userAgent {
 		ua += " " + segment
 	}
-	if c.ExtraUserAgent != "" {
+	if c.uaBlock != nil {
+		if block := c.uaBlock(); block != "" {
+			ua += " " + block
+		}
+	} else if c.ExtraUserAgent != "" {
 		ua += " Extra/" + c.ExtraUserAgent
 	}
 	return ua

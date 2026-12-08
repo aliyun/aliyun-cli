@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -28,9 +29,11 @@ type fakeExec struct {
 	bodies  []string
 	n       int
 	queries []map[string]string
+	uas     []string
 }
 
 func (f *fakeExec) Execute(ec *ExecContext) (*Response, error) {
+	f.uas = append(f.uas, ec.UserAgent)
 	q := map[string]string{}
 	for k, v := range ec.ExtraQuery {
 		q[k] = v
@@ -340,5 +343,55 @@ func TestCallWithPagerPropagatesFailures(t *testing.T) {
 	exec := &fakeExec{bodies: []string{"{"}}
 	if _, err := CallWithPager(exec, &ExecContext{}, nil); err == nil || !strings.Contains(err.Error(), "pager: unmarshal failed") {
 		t.Fatalf("feed error = %v", err)
+	}
+}
+
+func TestPagerRotatesUserAgentPerPage(t *testing.T) {
+	exec := &fakeExec{bodies: []string{
+		`{"Data":{"Items":[{"id":1}],"NextToken":"tok2"}}`,
+		`{"Data":{"Items":[{"id":2}],"NextToken":""}}`,
+	}}
+	calls := 0
+	ec := &ExecContext{UserAgent: "acua/1.0.0 (invid=first)", UserAgentFunc: func() string {
+		calls++
+		return fmt.Sprintf("acua/1.0.0 (invid=page%d)", calls)
+	}}
+	if _, err := CallWithPager(exec, ec, &argparser.PagerConfig{Path: "Data.Items[]", NextToken: "Data.NextToken"}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"acua/1.0.0 (invid=first)", "acua/1.0.0 (invid=page1)"}
+	if !reflect.DeepEqual(exec.uas, want) {
+		t.Fatalf("pager UAs = %#v, want %#v", exec.uas, want)
+	}
+}
+
+func TestWaiterRotatesUserAgentPerPoll(t *testing.T) {
+	exec := &fakeExec{bodies: []string{`{"Status":"Pending"}`, `{"Status":"Running"}`}}
+	calls := 0
+	ec := &ExecContext{UserAgent: "acua/1.0.0 (invid=first)", UserAgentFunc: func() string {
+		calls++
+		return fmt.Sprintf("acua/1.0.0 (invid=poll%d)", calls)
+	}}
+	if _, err := CallWithWaiter(exec, ec, &argparser.WaiterConfig{Expr: "Status", To: "Running", Timeout: 10, Interval: 1}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"acua/1.0.0 (invid=first)", "acua/1.0.0 (invid=poll1)"}
+	if !reflect.DeepEqual(exec.uas, want) {
+		t.Fatalf("waiter UAs = %#v, want %#v", exec.uas, want)
+	}
+}
+
+func TestRefreshUserAgentNoopWithoutFunc(t *testing.T) {
+	var nilCtx *ExecContext
+	nilCtx.RefreshUserAgent()
+	ec := &ExecContext{UserAgent: "acua/1.0.0 (invid=static)"}
+	ec.RefreshUserAgent()
+	if ec.UserAgent != "acua/1.0.0 (invid=static)" {
+		t.Fatalf("static UA changed to %q", ec.UserAgent)
+	}
+	ec.UserAgentFunc = func() string { return "" }
+	ec.RefreshUserAgent()
+	if ec.UserAgent != "acua/1.0.0 (invid=static)" {
+		t.Fatalf("empty rebuild cleared UA: %q", ec.UserAgent)
 	}
 }

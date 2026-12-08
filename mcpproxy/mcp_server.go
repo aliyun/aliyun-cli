@@ -26,6 +26,7 @@ import (
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/config"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 	"github.com/aliyun/aliyun-cli/v3/util"
 	"github.com/aliyun/aliyun-openapi-runtime/endpoint"
 )
@@ -52,11 +53,12 @@ func ListMCPServers(ctx *cli.Context, regionType RegionType) ([]MCPServerInfo, e
 	if err != nil {
 		return nil, err
 	}
-	client, err := newOpenAPIClient(ctx, profile, EndpointMap[regionType].MCP)
+	opts := mcpProxyEndpointOptions(ctx)
+	opts.LegacyProduct = "aliyun-cli-mcp-proxy"
+	client, err := newOpenAPIClient(ctx, &profile, EndpointMap[regionType].MCP, opts)
 	if err != nil {
 		return nil, err
 	}
-	client.UserAgent = tea.String(util.GetAliyunCliUserAgent() + "/aliyun-cli-mcp-proxy")
 	params := &openapiClient.Params{
 		Action:      tea.String("ListApiMcpServers"),
 		Version:     tea.String("2024-11-30"),
@@ -104,6 +106,9 @@ type RuntimeStats struct {
 }
 
 type ProxyConfig struct {
+	// Ctx carries the startup command options (AI-mode overrides, --user-agent)
+	// so per-request upstream User-Agent blocks describe this process.
+	Ctx             *cli.Context
 	Host            string
 	Port            int
 	RegionType      RegionType
@@ -134,6 +139,7 @@ type MCPProxy struct {
 	BlockedServers  []string            // 禁止访问的服务器列表（服务器名称、ID 或路径前缀），黑名单优先级高于白名单
 	serverPaths     map[string][]string // 服务器名称/ID -> 路径列表的映射，启动时构建，避免重复解析
 	upstreamClient  *http.Client        // no overall timeout: SSE streams remain open after response headers arrive
+	ctx             *cli.Context        // startup command options for per-request User-Agent blocks
 }
 
 const (
@@ -212,6 +218,7 @@ func NewMCPProxy(config ProxyConfig) *MCPProxy {
 		BlockedServers:  config.BlockedServers,
 		serverPaths:     serverPaths,
 		upstreamClient:  newMCPUpstreamHTTPClient(),
+		ctx:             config.Ctx,
 	}
 	if config.CredentialAuth == nil {
 		proxy.TokenRefresher = &TokenRefresher{
@@ -498,6 +505,9 @@ func (p *MCPProxy) ServeMCPProxyRequest(w http.ResponseWriter, r *http.Request) 
 		log.Println("MCP Proxy received request body_bytes=0")
 	}
 
+	// One official MCP call may fan out into pagination, polling and retries;
+	// the process-level ALIBABA_CLOUD_INNER_MCP_CALL marker (read by uahost)
+	// tags every forwarded request of this proxy consistently.
 	sendRequest := func(token string) (*http.Response, error) {
 		upstreamReq, err := p.buildUpstreamRequest(r, token)
 		if err != nil {
@@ -832,7 +842,21 @@ func (p *MCPProxy) buildUpstreamRequest(r *http.Request, accessToken string) (*h
 	}
 
 	upstreamReq.Header.Set("Authorization", fmt.Sprintf("Bearer %s", accessToken))
-	upstreamReq.Header.Set("User-Agent", fmt.Sprintf("%s/aliyun-cli-mcp-proxy", util.GetAliyunCliUserAgent()))
+	endpointSource := "l"
+	if p.UpstreamBaseURL != "" {
+		endpointSource = "p"
+	}
+	// The inbound User-Agent is customer text; it must be carried in acuc and
+	// never replace the generated official block.
+	upstreamReq.Header.Set("User-Agent", uahost.BuildFull(p.ctx, nil, uahost.Options{
+		Route:            uahost.RouteDedicated,
+		EndpointSource:   endpointSource,
+		LegacyProduct:    "aliyun-cli-mcp-proxy",
+		ExtraCustomTexts: []string{r.Header.Get("User-Agent")},
+		// This exit forwards with endpoint.NewRequest, not darabonba-openapi,
+		// so it must not report the binary's SDK identity as if the SDK sent it.
+		OmitSDKIdentity: true,
+	}))
 
 	return upstreamReq, nil
 }

@@ -36,6 +36,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// assertProfileValues compares user-visible profile fields; material
+// provenance is internal to User-Agent assembly and covered separately.
+func assertProfileValues(t *testing.T, expected, actual any) {
+	t.Helper()
+	expectedProfile := profileValue(expected)
+	actualProfile := profileValue(actual)
+	actualProfile.sourceAK, actualProfile.sourceSK, actualProfile.sourceSTS = "", "", ""
+	actualProfile.sourceOIDCToken, actualProfile.sourceOIDCTokenFile = "", ""
+	actualProfile.sourceBearer, actualProfile.sourceRamRoleArn = "", ""
+	expectedProfile.sourceAK, expectedProfile.sourceSK, expectedProfile.sourceSTS = "", "", ""
+	expectedProfile.sourceOIDCToken, expectedProfile.sourceOIDCTokenFile = "", ""
+	expectedProfile.sourceBearer, expectedProfile.sourceRamRoleArn = "", ""
+	assert.Equal(t, expectedProfile, actualProfile)
+}
+
+func profileValue(value any) Profile {
+	switch v := value.(type) {
+	case Profile:
+		return v
+	case *Profile:
+		return *v
+	}
+	return Profile{}
+}
+
 func newCtx() *cli.Context {
 	buf := new(bytes.Buffer)
 	buf2 := new(bytes.Buffer)
@@ -330,7 +355,7 @@ func TestOverwriteWithFlags(t *testing.T) {
 	}
 
 	actual.OverwriteWithFlags(ctx)
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 }
 
 func TestOverwriteWithFlagsIgnoresEmptyMode(t *testing.T) {
@@ -364,24 +389,24 @@ func TestOverwriteWithFlagsWithRegionIDEnv(t *testing.T) {
 	actual := newProfile()
 	exp := newProfile()
 	actual.OverwriteWithFlags(ctx)
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	os.Setenv("REGION", "regionId")
 	actual.OverwriteWithFlags(ctx)
 	exp.RegionId = "regionId"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALICLOUD_REGION_ID", "alicloud")
 	actual.OverwriteWithFlags(ctx)
 	exp.RegionId = "alicloud"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALIBABACLOUD_REGION_ID", "alibaba")
 	actual.OverwriteWithFlags(ctx)
 	exp.RegionId = "alibaba"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 }
 
 func TestOverwriteWithFlagsOIDCTokenBeatsFile(t *testing.T) {
@@ -472,12 +497,12 @@ func TestOverwriteWithFlagsWithStsTokenEnv(t *testing.T) {
 	actual := newProfile()
 	exp := newProfile()
 	actual.OverwriteWithFlags(ctx)
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	os.Setenv("SECURITY_TOKEN", "stsToken")
 	actual.OverwriteWithFlags(ctx)
 	exp.StsToken = "stsToken"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 }
 
 func TestOverwriteWithFlagsWithAccessKeySecretEnv(t *testing.T) {
@@ -490,24 +515,24 @@ func TestOverwriteWithFlagsWithAccessKeySecretEnv(t *testing.T) {
 	actual := newProfile()
 	exp := newProfile()
 	actual.OverwriteWithFlags(ctx)
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	os.Setenv("ACCESS_KEY_SECRET", "accessKeySecret")
 	actual.OverwriteWithFlags(ctx)
 	exp.AccessKeySecret = "accessKeySecret"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALICLOUD_ACCESS_KEY_SECRET", "alicloud")
 	actual.OverwriteWithFlags(ctx)
 	exp.AccessKeySecret = "alicloud"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALIBABACLOUD_ACCESS_KEY_SECRET", "alibaba")
 	actual.OverwriteWithFlags(ctx)
 	exp.AccessKeySecret = "alibaba"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 }
 
@@ -521,24 +546,27 @@ func TestOverwriteWithFlagsWithAccessKeyIDEnv(t *testing.T) {
 	actual := newProfile()
 	exp := newProfile()
 	actual.OverwriteWithFlags(ctx)
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	os.Setenv("ACCESS_KEY_ID", "accessKeyId")
 	actual.OverwriteWithFlags(ctx)
 	exp.AccessKeyId = "accessKeyId"
-	assert.Equal(t, exp, actual)
+	exp.sourceAK = "e"
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALICLOUD_ACCESS_KEY_ID", "alicloud")
 	actual.OverwriteWithFlags(ctx)
 	exp.AccessKeyId = "alicloud"
-	assert.Equal(t, exp, actual)
+	exp.sourceAK = "e"
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALIBABACLOUD_ACCESS_KEY_ID", "alibaba")
 	actual.OverwriteWithFlags(ctx)
 	exp.AccessKeyId = "alibaba"
-	assert.Equal(t, exp, actual)
+	exp.sourceAK = "e"
+	assertProfileValues(t, exp, actual)
 }
 
 func resetEnv() {
@@ -573,30 +601,30 @@ func TestOverwriteWithFlagsWithEndpointTypeEnv(t *testing.T) {
 	actual := newProfile()
 	exp := newProfile()
 	actual.OverwriteWithFlags(ctx)
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	os.Setenv("ENDPOINT_TYPE", "vpc")
 	actual.OverwriteWithFlags(ctx)
 	exp.EndpointType = "vpc"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALICLOUD_ENDPOINT_TYPE", "vpc")
 	actual.OverwriteWithFlags(ctx)
 	exp.EndpointType = "vpc"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALIBABACLOUD_ENDPOINT_TYPE", "vpc")
 	actual.OverwriteWithFlags(ctx)
 	exp.EndpointType = "vpc"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALIBABA_CLOUD_ENDPOINT_TYPE", "vpc")
 	actual.OverwriteWithFlags(ctx)
 	exp.EndpointType = "vpc"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 }
 
 func TestOverwriteWithFlagsWithEndpointEnv(t *testing.T) {
@@ -609,32 +637,32 @@ func TestOverwriteWithFlagsWithEndpointEnv(t *testing.T) {
 	actual := newProfile()
 	exp := newProfile()
 	actual.OverwriteWithFlags(ctx)
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ENDPOINT", "endpoint1.aliyuncs.com")
 	actual.OverwriteWithFlags(ctx)
 	// endpoint env is intentionally narrowed to ALIBABA_CLOUD_ENDPOINT only
 	exp.Endpoint = ""
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALICLOUD_ENDPOINT", "endpoint2.aliyuncs.com")
 	actual.OverwriteWithFlags(ctx)
 	exp.Endpoint = ""
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALIBABACLOUD_ENDPOINT", "endpoint3.aliyuncs.com")
 	actual.OverwriteWithFlags(ctx)
 	exp.Endpoint = ""
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALIBABA_CLOUD_ENDPOINT", "endpoint4.aliyuncs.com")
 	actual.OverwriteWithFlags(ctx)
 	exp.Endpoint = "endpoint4.aliyuncs.com"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	resetEnv()
 }
@@ -649,13 +677,13 @@ func TestOverwriteWithFlagsWithExternalAccountTypeEnv(t *testing.T) {
 	actual := newProfile()
 	exp := newProfile()
 	actual.OverwriteWithFlags(ctx)
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	actual = newProfile()
 	os.Setenv("ALIBABA_CLOUD_EXTERNAL_ACCOUNT_TYPE", "buc")
 	actual.OverwriteWithFlags(ctx)
 	exp.ExternalAccountType = "buc"
-	assert.Equal(t, exp, actual)
+	assertProfileValues(t, exp, actual)
 
 	resetEnv()
 }

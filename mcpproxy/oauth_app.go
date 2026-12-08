@@ -35,6 +35,7 @@ import (
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/config"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 	"github.com/aliyun/aliyun-cli/v3/util"
 	cloudendpoint "github.com/aliyun/aliyun-openapi-runtime/endpoint"
 
@@ -832,17 +833,24 @@ type GetApplicationResponse struct {
 	Application IMSApplication `json:"Application"`
 }
 
-func newOpenAPIClient(ctx *cli.Context, profile config.Profile, endpoint string) (*openapiClient.Client, error) {
+// newOpenAPIClient builds the dedicated OpenAPI client used by MCP-proxy
+// helpers. The UA is rendered after credential resolution so `cp` reports the
+// credential the client actually sends (for example `x,a` for an External
+// profile that printed only AK/SK).
+func newOpenAPIClient(ctx *cli.Context, profile *config.Profile, endpoint string, opts uahost.Options) (*openapiClient.Client, error) {
 	credential, err := profile.GetCredential(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get credential: %w", err)
 	}
 
+	if opts.Route == "" {
+		opts.Route = uahost.RouteDedicated
+	}
 	conf := &openapiClient.Config{
 		Credential: credential,
 		RegionId:   tea.String(profile.RegionId),
 		Endpoint:   tea.String(cloudendpoint.WithSuffix(endpoint)),
-		UserAgent:  tea.String(util.GetAliyunCliUserAgent()),
+		UserAgent:  tea.String(uahost.BuildFull(ctx, profile, opts)),
 	}
 
 	client, err := openapiClient.NewClient(conf)
@@ -853,9 +861,19 @@ func newOpenAPIClient(ctx *cli.Context, profile config.Profile, endpoint string)
 	return client, nil
 }
 
+// mcpProxyEndpointOptions describes a call to an endpoint the CLI resolved
+// from its own region table (`l`), never a user override.
+func mcpProxyEndpointOptions(ctx *cli.Context) uahost.Options {
+	return uahost.Options{
+		Route:          uahost.RouteDedicated,
+		EndpointSource: "l",
+		Features:       uahost.Features(ctx),
+	}
+}
+
 // err means process error, application not found is not error, whether app exists based on the first return value
 func findOAuthApplicationById(ctx *cli.Context, profile config.Profile, appId string, region RegionType) (*OAuthApplication, error) {
-	client, err := newOpenAPIClient(ctx, profile, EndpointMap[region].IMS)
+	client, err := newOpenAPIClient(ctx, &profile, EndpointMap[region].IMS, mcpProxyEndpointOptions(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -907,7 +925,7 @@ func findOAuthApplicationById(ctx *cli.Context, profile config.Profile, appId st
 
 // err means process error, application not found is not error, whether app exists based on the first return value
 func findOAuthApplicationByName(ctx *cli.Context, profile config.Profile, region RegionType, appName string) (*OAuthApplication, error) {
-	client, err := newOpenAPIClient(ctx, profile, EndpointMap[region].IMS)
+	client, err := newOpenAPIClient(ctx, &profile, EndpointMap[region].IMS, mcpProxyEndpointOptions(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -1009,7 +1027,7 @@ func buildRedirectUri(host string, port int) string {
 }
 
 func createDefaultMCPOauthApplication(ctx *cli.Context, profile config.Profile, region RegionType, host string, port int, scope string) (*OAuthApplication, error) {
-	client, err := newOpenAPIClient(ctx, profile, EndpointMap[region].IMS)
+	client, err := newOpenAPIClient(ctx, &profile, EndpointMap[region].IMS, mcpProxyEndpointOptions(ctx))
 	if err != nil {
 		return nil, err
 	}

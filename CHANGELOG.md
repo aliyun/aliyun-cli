@@ -2,6 +2,21 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.6.1
+
+- Updated the host CLI User-Agent to `1.0.0`.
+- Refreshed the bundled OpenAPI metadata to snapshot `8139b8f`, adding 31 APIs and removing 1 across the bundled products.
+
+#### API changes
+
+New APIs (31) were added across `aidge`, `aiworkspace`, `alb`, `apig`, `bdrc`, `dysmsapi`, `vpc`, `vpcipam`, `winnexo`, and `yike`. Notable additions include the `bdrc` (`2023-08-08`) agent-session operations (`CreateAgentSession`, `SendAgentMessage`, `StreamAgentEvents`, `ListAgentEvents`, and related lifecycle calls) and two `yike` (`2026-07-07`) video-enhance operations (`SubmitVideoEnhanceJob`, `GetVideoEnhanceJob`).
+
+The following API is no longer available in the bundled metadata:
+
+| Product | API version | Removed API |
+| --- | --- | --- |
+| `agenthitldata` | `2026-08-10` | `GetApprovalDetail` |
+
 ### v3.6.0
 
 - Added `--action allow` to `aliyun configure safety-policy add`, including in-place updates for an existing pattern; `forbid` remains an alias for `confirm` and the first-match ordering is unchanged.

@@ -125,6 +125,18 @@ type ExecContext struct {
 	SkipSecureVerify bool
 	CLIVersion       string
 	UserAgent        string // host suffixes only; composed with base in send
+	// UserAgentFunc rebuilds UserAgent for the next request. Pager pages and
+	// waiter polls call RefreshUserAgent between requests; the block stays
+	// consistent because it no longer carries a per-call id.
+	UserAgentFunc func() string
+	// UserAgentForEndpoint rebuilds UserAgent with an explicit endpoint source
+	// for calls that use a different endpoint than the product API.
+	UserAgentForEndpoint func(endpointSource string) string
+	// HostManagesUserAgentHeader mirrors Settings.HostManagesUserAgentHeader:
+	// when set, a raw User-Agent supplied through ExtraHeaders is dropped because
+	// the host already folded those values into the composed block. When unset,
+	// the raw header is preserved for independent hosts that do not compose it.
+	HostManagesUserAgentHeader bool
 	// SignatureVersion is "v4" or empty for the default signing path.
 	SignatureVersion string
 
@@ -210,6 +222,34 @@ func (e *DefaultExecutor) ExecuteSSE(ec *ExecContext, yield func(SSEEvent)) erro
 		return errors.New("runtime: SSE execution cannot run in dry-run mode")
 	}
 	return sendSSE(ec, req, yield)
+}
+
+// RefreshUserAgent rebuilds the host UA suffix for the next request. It
+// is a no-op when the host did not supply UserAgentFunc, so hosts without UA
+// 1.0.0 keep their static suffix.
+func (ec *ExecContext) RefreshUserAgent() {
+	if ec == nil || ec.UserAgentFunc == nil {
+		return
+	}
+	if ua := ec.UserAgentFunc(); ua != "" {
+		ec.UserAgent = ua
+	}
+}
+
+// RefreshUserAgentForEndpoint rebuilds the UA suffix with an explicit endpoint
+// source. Hosts that only implement UserAgentFunc fall back to the default
+// endpoint classification.
+func (ec *ExecContext) RefreshUserAgentForEndpoint(endpointSource string) {
+	if ec == nil {
+		return
+	}
+	if ec.UserAgentForEndpoint != nil {
+		if ua := ec.UserAgentForEndpoint(endpointSource); ua != "" {
+			ec.UserAgent = ua
+		}
+		return
+	}
+	ec.RefreshUserAgent()
 }
 
 // Assemble is the pure translation from meta + args to wire request.
@@ -367,6 +407,13 @@ func applyReservedOptions(req *AssembledRequest, ec *ExecContext) error {
 		req.Query[k] = v
 	}
 	for k, v := range ec.ExtraHeaders {
+		if ec.HostManagesUserAgentHeader && strings.EqualFold(k, "user-agent") {
+			// The host folds a custom User-Agent into the acuc block and owns the
+			// header; a raw header here would overwrite the whole generated
+			// official block. Hosts that do not manage it (e.g. StaticHost
+			// embedders) keep the header so the customer text is not lost.
+			continue
+		}
 		req.Headers[k] = v
 	}
 	if ec.RawBody != nil {

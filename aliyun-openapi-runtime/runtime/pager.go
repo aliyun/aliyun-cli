@@ -86,6 +86,8 @@ func CallWithPager(exec Executor, ec *ExecContext, cfg *argparser.PagerConfig) (
 			break
 		}
 		p.MoveNextPage(ec)
+		// Rebuild the UA suffix for the next page request.
+		ec.RefreshUserAgent()
 	}
 	raw := []byte(p.GetResponseCollection())
 	out := &Response{StatusCode: 200, Raw: raw}

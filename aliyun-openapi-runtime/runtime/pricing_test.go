@@ -415,3 +415,39 @@ func TestPricingClientRefreshesCredentials(t *testing.T) {
 		t.Fatal("missing quote requests")
 	}
 }
+
+func TestEstimateCostRebuildsUserAgentForPricingEndpoint(t *testing.T) {
+	var got string
+	pricingTestServer(t, func(w http.ResponseWriter, req *http.Request) {
+		got = req.Header.Get("User-Agent")
+		_, _ = io.WriteString(w, `{"price":{"success":true,"totalAmount":0.1},"requestId":"r"}`)
+	})
+	ec := pricingFixtureContext()
+	endpointCalls, defaultCalls := 0, 0
+	ec.UserAgent = "Aliyun-CLI/3.5.1 acua/1.0.0 (ep=l;invid=product)"
+	ec.UserAgentFunc = func() string {
+		defaultCalls++
+		return "Aliyun-CLI/3.5.1 acua/1.0.0 (ep=l;invid=product)"
+	}
+	ec.UserAgentForEndpoint = func(source string) string {
+		endpointCalls++
+		return "Aliyun-CLI/3.5.1/plugin acua/1.0.0 (ep=" + source + ";invid=pricing)"
+	}
+
+	// pricingTestServer sets only the pricing endpoint variable, so the quote
+	// must report ep=p even though the product request was locally resolved.
+	if _, err := EstimateCost(ec, &AssembledRequest{Action: "RunInstances", Version: "2014-05-26"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if defaultCalls != 0 {
+		t.Fatalf("pricing call used the product endpoint source %d times", defaultCalls)
+	}
+	if endpointCalls == 0 {
+		t.Fatal("pricing call did not rebuild its User-Agent with the pricing endpoint source")
+	}
+	for _, want := range []string{"ep=p", "invid=pricing"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("pricing User-Agent %q missing %q", got, want)
+		}
+	}
+}

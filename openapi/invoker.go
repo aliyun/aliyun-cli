@@ -15,7 +15,6 @@ package openapi
 
 import (
 	"fmt"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -25,11 +24,10 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/config"
 	"github.com/aliyun/aliyun-cli/v3/internal/legacyapi"
 	"github.com/aliyun/aliyun-cli/v3/meta"
-	"github.com/aliyun/aliyun-cli/v3/sysconfig"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/aimode"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/otel"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/throttlingretry"
-	"github.com/aliyun/aliyun-cli/v3/util"
+	"github.com/aliyun/aliyun-cli/v3/uahost"
 	"github.com/aliyun/aliyun-openapi-runtime/endpoint"
 	runtimemeta "github.com/aliyun/aliyun-openapi-runtime/meta"
 )
@@ -79,7 +77,6 @@ func GetClient(cp *config.Profile, ctx *cli.Context) (client *legacyapi.Client, 
 	}
 	client = legacyapi.NewClient(cp.RegionId, *model.AccessKeyId, *model.AccessKeySecret, token)
 	client.UseSTSCredential = model.SecurityToken != nil
-	client.ExtraUserAgent = os.Getenv("ALIYUN_USER_AGENT")
 	client.RetryCount = cp.RetryCount
 
 	if client != nil {
@@ -121,6 +118,10 @@ type BasicInvoker struct {
 	request *legacyapi.Request
 	product *meta.Product
 
+	// uaOptions is kept so constructors can record metadata provenance before
+	// the legacy client renders the block at Send time.
+	uaOptions uahost.Options
+
 	throttlingRetryConfig *throttlingretry.Config
 }
 
@@ -141,6 +142,13 @@ func (a *BasicInvoker) productCode() string {
 		return ""
 	}
 	return a.product.Code
+}
+
+// SetMetadataSource records where the command definition came from. It is left
+// empty when no metadata resolved so the block omits `ms` instead of claiming a
+// source that was never used.
+func (a *BasicInvoker) SetMetadataSource(source string) {
+	a.uaOptions.MetadataSource = source
 }
 
 func (a *BasicInvoker) usesSignatureV4() bool {
@@ -167,6 +175,9 @@ func (a *BasicInvoker) Init(ctx *cli.Context, product *meta.Product) error {
 		initThrottlingLog(ctx)
 	}
 	a.product = product
+	// Capture endpoint provenance before GetClient: an external provider may
+	// rewrite the profile. The credential chain is read after resolution.
+	endpointSource := uahost.EndpointSource(ctx, a.profile, product)
 
 	if !dryRun && a.profile.Mode == config.BearerToken {
 		code := product.GetLowerCode()
@@ -207,8 +218,24 @@ func (a *BasicInvoker) Init(ctx *cli.Context, product *meta.Product) error {
 		a.request.Domain = a.profile.Endpoint
 	}
 
+	var headerCustom []string
 	for _, s := range HeaderFlag(ctx.Flags()).GetValues() {
 		if k, v, ok := cli.SplitStringWithPrefix(s, "="); ok {
+			// Names may arrive padded (`--header ' User-Agent =team/blue'`);
+			// normalize once so detection and storage agree with uahost.
+			k = strings.TrimSpace(k)
+			if strings.EqualFold(k, "user-agent") {
+				// A custom User-Agent is customer text, never an override of
+				// the generated official block.
+				headerCustom = append(headerCustom, v)
+				if dryRun {
+					// Dry-run renders the request without building a client, so
+					// keep the explicit header visible instead of consuming it
+					// as customer text only.
+					a.request.Headers[k] = v
+				}
+				continue
+			}
 			a.request.Headers[k] = v
 			if k == "Accept" {
 				if strings.Contains(v, "xml") {
@@ -262,33 +289,24 @@ func (a *BasicInvoker) Init(ctx *cli.Context, product *meta.Product) error {
 		return fmt.Errorf("init client failed: %w", err)
 	}
 	a.client.UseSignatureV4 = a.usesSignatureV4()
-	if vendorEnv, ok := os.LookupEnv("ALIBABA_CLOUD_VENDOR"); ok {
-		a.client.AppendUserAgent("vendor", util.SanitizeUserAgent(vendorEnv))
+	credentialPath := a.profile.CredentialPath()
+	uaOptions := &a.uaOptions
+	*uaOptions = uahost.Options{
+		Route:          uahost.RouteInner,
+		EndpointSource: endpointSource,
+		Features:       uahost.Features(ctx),
+		CredentialPath: credentialPath,
 	}
-	a.client.AppendUserAgent("Aliyun-CLI", cli.GetVersion())
-
-	if name := util.DetectAgentName(); name != "" {
-		a.client.AppendUserAgent("Agent", name)
+	if len(headerCustom) > 0 {
+		uaOptions.ExtraCustomTexts = headerCustom
 	}
-
-	if envUA := util.GetFromEnv(sysconfig.EnvUserAgent); envUA != "" {
-		envUA = util.SanitizeUserAgent(envUA)
-		for _, segment := range strings.Fields(envUA) {
-			a.client.AppendUserAgentToken(segment)
-		}
+	for _, segment := range strings.Fields(uahost.LegacyPrefix(ctx)) {
+		a.client.AppendUserAgentToken(segment)
 	}
-	if v, ok := UserAgentFlag(ctx.Flags()).GetValue(); ok && v != "" {
-		v = util.SanitizeUserAgent(v)
-		for _, segment := range strings.Fields(v) {
-			a.client.AppendUserAgentToken(segment)
-		}
-	}
-
-	if suf := aiModeSuffixForContext(ctx); suf != "" {
-		for _, segment := range strings.Fields(suf) {
-			a.client.AppendUserAgentToken(segment)
-		}
-	}
+	a.client.SetUserAgentBlock(func() string {
+		// Read at Send time so a constructor-recorded metadata source is visible.
+		return uahost.BuildBlock(ctx, a.profile, *uaOptions)
+	})
 
 	if a.request.Domain == "" {
 		if EstimateCostFlag(ctx.Flags()).IsAssigned() {

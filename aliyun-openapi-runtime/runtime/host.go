@@ -70,6 +70,23 @@ type Settings struct {
 	// It is empty means base only.
 	UserAgent string
 
+	// UserAgentFunc, when non-nil, recomputes the UA suffix for the next
+	// request. Pager/waiter loops call it between requests so every request of
+	// the same invocation reports one consistent block.
+	UserAgentFunc func() string
+
+	// UserAgentForEndpoint recomputes the UA suffix with an explicit endpoint
+	// source, for calls that dial a different endpoint than the product API
+	// (for example the pricing service). Nil falls back to UserAgentFunc.
+	UserAgentForEndpoint func(endpointSource string) string
+
+	// HostManagesUserAgentHeader reports that the host folds the same --header
+	// User-Agent values into the composed block it supplies via UserAgent, so it
+	// owns the outbound User-Agent header. When true the engine drops a raw
+	// ExtraHeaders User-Agent so it cannot overwrite the composed block; when
+	// false (the default, e.g. StaticHost embedders) the raw header is preserved.
+	HostManagesUserAgentHeader bool
+
 	// SignatureVersion selects the OpenAPI signature version for this call.
 	// Empty keeps the default signing path; "v4" enables ACS4 via POP.
 	SignatureVersion string

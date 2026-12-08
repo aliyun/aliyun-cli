@@ -77,6 +77,8 @@ func CallWithWaiter(exec Executor, ec *ExecContext, cfg *argparser.WaiterConfig)
 			return nil, fmt.Errorf("wait '%s' to '%s' timeout (%d seconds), last='%s'",
 				w.Expr, w.To, int(w.Timeout.Seconds()), v)
 		}
+		// Rebuild the UA suffix for the next poll request.
+		ec.RefreshUserAgent()
 		time.Sleep(w.Interval)
 	}
 }

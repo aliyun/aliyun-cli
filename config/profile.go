@@ -140,6 +140,17 @@ type Profile struct {
 	BearerTokenHeaderKey       string           `json:"bearer_token_header_key,omitempty"`
 	SignatureVersion           string           `json:"signature_version,omitempty"` // empty (default) or "v4"
 	parent                     *Configuration   //`json:"-"`
+	// Material-level provenance for the User-Agent `cp` field. Sources are
+	// recorded while flags/env are merged so the chain never guesses from
+	// value equality.
+	sourceAK, sourceSK, sourceSTS        string
+	sourceOIDCToken, sourceOIDCTokenFile string
+	sourceBearer, sourceRamRoleArn       string
+	// resolvedCredentialPath is captured when the credential is actually
+	// materialized. It reflects the inputs the credentials library really used
+	// (env fill, external output type), so later reads do not re-derive an
+	// inaccurate chain from a config that was never overlaid with them.
+	resolvedCredentialPath []string
 }
 
 func NewProfile(name string) Profile {
@@ -315,6 +326,7 @@ func applyExclusiveOIDCTokenSource(tokenFlag, fileFlag *cli.Flag, token, file st
 }
 
 func (cp *Profile) OverwriteWithFlags(ctx *cli.Context) {
+	cp.markMaterialSources()
 	modeFlag := ModeFlag(ctx.Flags())
 	if modeFlag != nil && modeFlag.IsAssigned() {
 		// Empty --mode is ignored so profile Mode is preserved.
@@ -323,12 +335,16 @@ func (cp *Profile) OverwriteWithFlags(ctx *cli.Context) {
 		}
 	}
 	cp.AccessKeyId = AccessKeyIdFlag(ctx.Flags()).GetStringOrDefault(cp.AccessKeyId)
+	cp.sourceAK = materialSourceAfterFlags(AccessKeyIdFlag(ctx.Flags()), cp.AccessKeyId, cp.sourceAK)
 	cp.AccessKeySecret = AccessKeySecretFlag(ctx.Flags()).GetStringOrDefault(cp.AccessKeySecret)
+	cp.sourceSK = materialSourceAfterFlags(AccessKeySecretFlag(ctx.Flags()), cp.AccessKeySecret, cp.sourceSK)
 	cp.StsToken = StsTokenFlag(ctx.Flags()).GetStringOrDefault(cp.StsToken)
+	cp.sourceSTS = materialSourceAfterFlags(StsTokenFlag(ctx.Flags()), cp.StsToken, cp.sourceSTS)
 	cp.StsRegion = StsRegionFlag(ctx.Flags()).GetStringOrDefault(cp.StsRegion)
 	cp.StsEndpoint = StsEndpointFlag(ctx.Flags()).GetStringOrDefault(cp.StsEndpoint)
 	cp.RamRoleName = RamRoleNameFlag(ctx.Flags()).GetStringOrDefault(cp.RamRoleName)
 	cp.RamRoleArn = RamRoleArnFlag(ctx.Flags()).GetStringOrDefault(cp.RamRoleArn)
+	cp.sourceRamRoleArn = materialSourceAfterFlags(RamRoleArnFlag(ctx.Flags()), cp.RamRoleArn, cp.sourceRamRoleArn)
 	cp.ExternalId = ExternalIdFlag(ctx.Flags()).GetStringOrDefault(cp.ExternalId)
 	cp.RoleSessionName = RoleSessionNameFlag(ctx.Flags()).GetStringOrDefault(cp.RoleSessionName)
 	cp.KeyPairName = KeyPairNameFlag(ctx.Flags()).GetStringOrDefault(cp.KeyPairName)
@@ -341,8 +357,12 @@ func (cp *Profile) OverwriteWithFlags(ctx *cli.Context) {
 	cp.ExpiredSeconds = ExpiredSecondsFlag(ctx.Flags()).GetIntegerOrDefault(cp.ExpiredSeconds)
 	cp.ProcessCommand = ProcessCommandFlag(ctx.Flags()).GetStringOrDefault(cp.ProcessCommand)
 	cp.OIDCProviderARN = OIDCProviderARNFlag(ctx.Flags()).GetStringOrDefault(cp.OIDCProviderARN)
+	oidcTokenFlag := OIDCTokenFlag(ctx.Flags())
+	oidcFileFlag := OIDCTokenFileFlag(ctx.Flags())
 	cp.OIDCToken, cp.OIDCTokenFile = applyExclusiveOIDCTokenSource(
-		OIDCTokenFlag(ctx.Flags()), OIDCTokenFileFlag(ctx.Flags()), cp.OIDCToken, cp.OIDCTokenFile)
+		oidcTokenFlag, oidcFileFlag, cp.OIDCToken, cp.OIDCTokenFile)
+	cp.sourceOIDCToken = materialSourceAfterFlags(oidcTokenFlag, cp.OIDCToken, cp.sourceOIDCToken)
+	cp.sourceOIDCTokenFile = materialSourceAfterFlags(oidcFileFlag, cp.OIDCTokenFile, cp.sourceOIDCTokenFile)
 	oldTarget := cloudSSOTarget(cp)
 	if f := SSOSessionFlag(ctx.Flags()); f != nil {
 		cp.SSOSession = f.GetStringOrDefault(cp.SSOSession)
@@ -357,18 +377,28 @@ func (cp *Profile) OverwriteWithFlags(ctx *cli.Context) {
 	cp.Endpoint = EndpointFlag(ctx.Flags()).GetStringOrDefault(cp.Endpoint)
 	cp.ExternalAccountType = ExternalAccountTypeFlag(ctx.Flags()).GetStringOrDefault(cp.ExternalAccountType)
 	cp.BearerTokenValue = BearerTokenFlag(ctx.Flags()).GetStringOrDefault(cp.BearerTokenValue)
+	cp.sourceBearer = materialSourceAfterFlags(BearerTokenFlag(ctx.Flags()), cp.BearerTokenValue, cp.sourceBearer)
 	cp.BearerTokenHeaderKey = BearerTokenHeaderKeyFlag(ctx.Flags()).GetStringOrDefault(cp.BearerTokenHeaderKey)
 
 	if cp.AccessKeyId == "" {
-		cp.AccessKeyId = util.GetFromEnv("ALIBABA_CLOUD_ACCESS_KEY_ID", "ALIBABACLOUD_ACCESS_KEY_ID", "ALICLOUD_ACCESS_KEY_ID", "ACCESS_KEY_ID")
+		if v := util.GetFromEnv("ALIBABA_CLOUD_ACCESS_KEY_ID", "ALIBABACLOUD_ACCESS_KEY_ID", "ALICLOUD_ACCESS_KEY_ID", "ACCESS_KEY_ID"); v != "" {
+			cp.AccessKeyId = v
+			cp.sourceAK = "e"
+		}
 	}
 
 	if cp.AccessKeySecret == "" {
-		cp.AccessKeySecret = util.GetFromEnv("ALIBABA_CLOUD_ACCESS_KEY_SECRET", "ALIBABACLOUD_ACCESS_KEY_SECRET", "ALICLOUD_ACCESS_KEY_SECRET", "ACCESS_KEY_SECRET")
+		if v := util.GetFromEnv("ALIBABA_CLOUD_ACCESS_KEY_SECRET", "ALIBABACLOUD_ACCESS_KEY_SECRET", "ALICLOUD_ACCESS_KEY_SECRET", "ACCESS_KEY_SECRET"); v != "" {
+			cp.AccessKeySecret = v
+			cp.sourceSK = "e"
+		}
 	}
 
 	if cp.StsToken == "" {
-		cp.StsToken = util.GetFromEnv("ALIBABA_CLOUD_SECURITY_TOKEN", "ALIBABACLOUD_SECURITY_TOKEN", "ALICLOUD_SECURITY_TOKEN", "SECURITY_TOKEN")
+		if v := util.GetFromEnv("ALIBABA_CLOUD_SECURITY_TOKEN", "ALIBABACLOUD_SECURITY_TOKEN", "ALICLOUD_SECURITY_TOKEN", "SECURITY_TOKEN"); v != "" {
+			cp.StsToken = v
+			cp.sourceSTS = "e"
+		}
 	}
 
 	if cp.RegionId == "" {
@@ -396,7 +426,10 @@ func (cp *Profile) OverwriteWithFlags(ctx *cli.Context) {
 	}
 
 	if cp.BearerTokenValue == "" {
-		cp.BearerTokenValue = util.GetFromEnv("ALIBABA_CLOUD_BEARER_TOKEN")
+		if v := util.GetFromEnv("ALIBABA_CLOUD_BEARER_TOKEN"); v != "" {
+			cp.BearerTokenValue = v
+			cp.sourceBearer = "e"
+		}
 	}
 
 	if cp.BearerTokenHeaderKey == "" {
@@ -412,15 +445,24 @@ func (cp *Profile) OverwriteWithFlags(ctx *cli.Context) {
 	}
 
 	if cp.OIDCToken == "" {
-		cp.OIDCToken = os.Getenv("ALIBABA_CLOUD_OIDC_TOKEN")
+		if v := os.Getenv("ALIBABA_CLOUD_OIDC_TOKEN"); v != "" {
+			cp.OIDCToken = v
+			cp.sourceOIDCToken = "e"
+		}
 	}
 
 	if cp.OIDCTokenFile == "" {
-		cp.OIDCTokenFile = util.GetFromEnv("ALIBABACLOUD_OIDC_TOKEN_FILE", "ALIBABA_CLOUD_OIDC_TOKEN_FILE")
+		if v := util.GetFromEnv("ALIBABACLOUD_OIDC_TOKEN_FILE", "ALIBABA_CLOUD_OIDC_TOKEN_FILE"); v != "" {
+			cp.OIDCTokenFile = v
+			cp.sourceOIDCTokenFile = "e"
+		}
 	}
 
 	if cp.RamRoleArn == "" {
-		cp.RamRoleArn = util.GetFromEnv("ALIBABACLOUD_ROLE_ARN", "ALIBABA_CLOUD_ROLE_ARN")
+		if v := util.GetFromEnv("ALIBABACLOUD_ROLE_ARN", "ALIBABA_CLOUD_ROLE_ARN"); v != "" {
+			cp.RamRoleArn = v
+			cp.sourceRamRoleArn = "e"
+		}
 	}
 
 	if cp.ExternalId == "" {
@@ -520,11 +562,318 @@ func mergeProfileAfterCredentialRefresh(disk Profile, cp *Profile) Profile {
 	return out
 }
 
+// markMaterialSources records that credential material already present before
+// flag/env merging came from the profile.
+func (cp *Profile) markMaterialSources() {
+	mark := func(value string, source *string) {
+		if value != "" && *source == "" {
+			*source = "c"
+		}
+	}
+	mark(cp.AccessKeyId, &cp.sourceAK)
+	mark(cp.AccessKeySecret, &cp.sourceSK)
+	mark(cp.StsToken, &cp.sourceSTS)
+	mark(cp.OIDCToken, &cp.sourceOIDCToken)
+	mark(cp.OIDCTokenFile, &cp.sourceOIDCTokenFile)
+	mark(cp.BearerTokenValue, &cp.sourceBearer)
+	mark(cp.RamRoleArn, &cp.sourceRamRoleArn)
+}
+
+// materialSourceAfterFlags keeps the prior source when the flag did not
+// replace a non-empty value; an assigned flag contributes p, including when it
+// deliberately clears the value.
+func materialSourceAfterFlags(flag *cli.Flag, value, current string) string {
+	if flag != nil && flag.IsAssigned() {
+		if value == "" {
+			return ""
+		}
+		return "p"
+	}
+	if value == "" {
+		return ""
+	}
+	if current == "" {
+		return "c"
+	}
+	return current
+}
+
+func effectiveSource(source, value string) string {
+	if value == "" {
+		return ""
+	}
+	if source == "" {
+		return "c"
+	}
+	return source
+}
+
+// mergeMaterialSources reports p/e/c when every contributing material shares
+// one source, m when they are mixed, and u when nothing is known.
+func mergeMaterialSources(pairs ...[2]string) string {
+	base := ""
+	for _, pair := range pairs {
+		source := effectiveSource(pair[0], pair[1])
+		if source == "" {
+			continue
+		}
+		if base == "" {
+			base = source
+			continue
+		}
+		if base != source {
+			return "m"
+		}
+	}
+	if base == "" {
+		return "c"
+	}
+	return base
+}
+
+// anyNonCacheSource reports whether a flag or environment value replaced any of
+// the credentials that otherwise come straight from the profile.
+func anyNonCacheSource(sources ...string) bool {
+	for _, source := range sources {
+		if source != "" && source != "c" {
+			return true
+		}
+	}
+	return false
+}
+
+// CredentialPath returns the ordered credential source/action/type chain for
+// the User-Agent 1.0.0 `cp` field. Once the credential has been materialized,
+// the recorded chain wins so env-filled inputs and external output types are
+// not lost; before that it is derived from the current configuration.
+func (cp *Profile) CredentialPath() []string {
+	if cp != nil && len(cp.resolvedCredentialPath) > 0 {
+		return append([]string(nil), cp.resolvedCredentialPath...)
+	}
+	return cp.credentialPath(0, map[string]bool{})
+}
+
+func (cp *Profile) credentialPath(depth int, visited map[string]bool) []string {
+	if cp == nil || depth > 8 {
+		return []string{"u"}
+	}
+	if cp.Name != "" {
+		if visited[cp.Name] {
+			return []string{"u"}
+		}
+		visited[cp.Name] = true
+	}
+	switch cp.Mode {
+	case AK:
+		return []string{mergeMaterialSources(
+			[2]string{cp.sourceAK, cp.AccessKeyId},
+			[2]string{cp.sourceSK, cp.AccessKeySecret},
+		), "a"}
+	case StsToken:
+		return []string{mergeMaterialSources(
+			[2]string{cp.sourceAK, cp.AccessKeyId},
+			[2]string{cp.sourceSK, cp.AccessKeySecret},
+			[2]string{cp.sourceSTS, cp.StsToken},
+		), "t"}
+	case RamRoleArn:
+		// The role ARN, region and session name select the role; only the
+		// AK/SK/token used to call AssumeRole contribute to the base source.
+		return cp.ramRoleArnCredentialPath()
+	case EcsRamRole:
+		return []string{"i", "f", "t"}
+	case RamRoleArnWithEcs:
+		return []string{"i", "f", "t", "r", "t"}
+	case ChainableRamRoleArn:
+		base := []string{"u"}
+		if cp.parent != nil && cp.SourceProfile != "" {
+			if source, ok := cp.parent.GetProfile(cp.SourceProfile); ok {
+				source.parent = cp.parent
+				base = source.credentialPath(depth+1, visited)
+			}
+		}
+		return append(base, "r", "t")
+	case RsaKeyPair:
+		return []string{"k", "q", "a"}
+	case CredentialsURI:
+		return []string{"h", "t"}
+	case External:
+		return []string{"x", "t"}
+	case CloudSSO:
+		return []string{"c", "l", "t"}
+	case OAuth:
+		return []string{"c", "v", "t"}
+	case OIDC:
+		// Raw token and token file are exclusive; only the source actually
+		// selected for the request contributes `o`.
+		if cp.OIDCToken != "" {
+			return []string{effectiveSource(cp.sourceOIDCToken, cp.OIDCToken), "w", "t"}
+		}
+		if cp.OIDCTokenFile != "" {
+			return []string{effectiveSource(cp.sourceOIDCTokenFile, cp.OIDCTokenFile), "o", "w", "t"}
+		}
+		source := cp.sourceOIDCToken
+		if source == "" {
+			source = "c"
+		}
+		return []string{source, "o", "w", "t"}
+	case BearerToken:
+		return []string{effectiveSource(cp.sourceBearer, "default"), "b"}
+	case Anonymous:
+		return []string{"n"}
+	default:
+		return []string{"u"}
+	}
+}
+
+// materializedCredentialPath reports the chain for the credential the library
+// actually built. Static STS and OIDC providers fill missing inputs from the
+// environment, so a source profile that was never overlaid with env values
+// still resolves them; the recorded chain must reflect that rather than the
+// raw configuration.
+func (cp *Profile) materializedCredentialPath() []string {
+	switch cp.Mode {
+	case StsToken:
+		return []string{cp.staticSTSSource(), "t"}
+	case RamRoleArn:
+		return cp.ramRoleArnCredentialPath()
+	case OIDC:
+		return cp.oidcCredentialPath()
+	default:
+		return cp.credentialPath(0, map[string]bool{})
+	}
+}
+
+// ramRoleArnCredentialPath mirrors the ram_role_arn provider: an empty AK/SK is
+// filled from the environment before AssumeRole, exactly like the static
+// providers, so reporting the configured-only source would claim `c` for a base
+// credential the library actually built from mixed inputs. The security token is
+// only used when the profile carries one: an empty profile token makes
+// credentials-go build a StaticAK provider, which never reads
+// ALIBABA_CLOUD_SECURITY_TOKEN, so an env token must not be counted here.
+func (cp *Profile) ramRoleArnCredentialPath() []string {
+	ak := envFillMaterial(cp.sourceAK, cp.AccessKeyId, "ALIBABA_CLOUD_ACCESS_KEY_ID")
+	sk := envFillMaterial(cp.sourceSK, cp.AccessKeySecret, "ALIBABA_CLOUD_ACCESS_KEY_SECRET")
+	sts := [2]string{cp.sourceSTS, cp.StsToken}
+	kind := "a"
+	if cp.StsToken != "" {
+		kind = "t"
+	}
+	return []string{mergeMaterialSources(ak, sk, sts), kind, "r", "t"}
+}
+
+// staticSTSSource mirrors the static STS provider: an empty AK/SK/token is
+// filled from the environment before the credential is built.
+func (cp *Profile) staticSTSSource() string {
+	return mergeMaterialSources(
+		envFillMaterial(cp.sourceAK, cp.AccessKeyId, "ALIBABA_CLOUD_ACCESS_KEY_ID"),
+		envFillMaterial(cp.sourceSK, cp.AccessKeySecret, "ALIBABA_CLOUD_ACCESS_KEY_SECRET"),
+		envFillMaterial(cp.sourceSTS, cp.StsToken, "ALIBABA_CLOUD_SECURITY_TOKEN"),
+	)
+}
+
+// oidcCredentialPath mirrors the OIDC provider order: explicit raw token, then
+// env raw token, then the configured file, then the env file. When the env raw
+// token wins the configured file is never read, so it adds no `o` step.
+func (cp *Profile) oidcCredentialPath() []string {
+	if cp.OIDCToken != "" {
+		return []string{effectiveSource(cp.sourceOIDCToken, cp.OIDCToken), "w", "t"}
+	}
+	if os.Getenv("ALIBABA_CLOUD_OIDC_TOKEN") != "" {
+		return []string{"e", "w", "t"}
+	}
+	if cp.OIDCTokenFile != "" {
+		return []string{effectiveSource(cp.sourceOIDCTokenFile, cp.OIDCTokenFile), "o", "w", "t"}
+	}
+	if os.Getenv("ALIBABA_CLOUD_OIDC_TOKEN_FILE") != "" {
+		return []string{"e", "o", "w", "t"}
+	}
+	return []string{"u", "w", "t"}
+}
+
+func envFillMaterial(source, value, env string) [2]string {
+	if value == "" {
+		if v := os.Getenv(env); v != "" {
+			return [2]string{"e", v}
+		}
+	}
+	return [2]string{source, value}
+}
+
+// externalCredentialPath keeps the external process as the source for every
+// material it produced while preserving the actions/type the resolved
+// credential actually used (for example AK/SK output without a token is x,a).
+func externalCredentialPath(inner []string) []string {
+	if len(inner) > 1 {
+		return append([]string{"x"}, inner[1:]...)
+	}
+	return []string{"x", "u"}
+}
+
+// isResolvedMaterialSource reports whether a cp base source was resolved by the
+// credentials library from env, flag, config or instance metadata. Such a source
+// must not be overwritten by the external `x` prefix when the process supplied no
+// material of its own.
+func isResolvedMaterialSource(source string) bool {
+	switch source {
+	case "e", "p", "c", "m", "i":
+		return true
+	}
+	return false
+}
+
+// markExternalMaterialSources marks the credential materials present in the
+// external process output as `x` before the recursive resolution, so the
+// recorded chain combines the process with any env fill instead of guessing.
+// Returns true when at least one material was supplied by the process.
+func markExternalMaterialSources(cp *Profile, output []byte) bool {
+	var delivered map[string]json.RawMessage
+	if err := json.Unmarshal(output, &delivered); err != nil {
+		return false
+	}
+	// encoding/json matches object keys case-insensitively against either the
+	// json tag or the Go field name, so a provider printing AccessKeyId is
+	// decoded like access_key_id. The marker must accept the same spellings.
+	provided := func(tag, field string) bool {
+		for key, raw := range delivered {
+			if !strings.EqualFold(key, tag) && !strings.EqualFold(key, field) {
+				continue
+			}
+			var value string
+			return json.Unmarshal(raw, &value) == nil && value != ""
+		}
+		return false
+	}
+	marked := false
+	for _, material := range []struct {
+		tag    string
+		field  string
+		source *string
+	}{
+		{"access_key_id", "AccessKeyId", &cp.sourceAK},
+		{"access_key_secret", "AccessKeySecret", &cp.sourceSK},
+		{"sts_token", "StsToken", &cp.sourceSTS},
+		{"oidc_token", "OIDCToken", &cp.sourceOIDCToken},
+		{"oidc_token_file", "OIDCTokenFile", &cp.sourceOIDCTokenFile},
+		{"bearer_token", "BearerTokenValue", &cp.sourceBearer},
+	} {
+		if provided(material.tag, material.field) {
+			*material.source = "x"
+			marked = true
+		}
+	}
+	return marked
+}
+
 func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred credentialsv2.Credential, err error) {
 	if err = endpoint.Validate(); err != nil {
 		return nil, err
 	}
 	config := new(credentialsv2.Config)
+	var resolvedPath []string
+	// usedCachedSTS records that OAuth/CloudSSO reused an unexpired cached STS
+	// triple instead of exchanging a token, so the cache login step (v/l) is
+	// only claimed when the cache materials were actually used.
+	usedCachedSTS := false
 	// The AK, StsToken are direct credential
 	// Others are indirect credential
 	cp.Validate()
@@ -624,6 +973,12 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 			return
 		}
 
+		// Record the chain on the actual materialization: the source profile's
+		// own resolved path (which reflects env fill it relied on) plus this
+		// assume-role step. Do not re-derive the source path from raw config.
+		sourceChain := source.CredentialPath()
+		resolvedPath = append(append([]string{}, sourceChain...), "r", "t")
+
 		// 扮演最终角色
 		config.SetType("ram_role_arn").
 			SetAccessKeyId(*model.AccessKeyId).
@@ -673,7 +1028,27 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 			fmt.Println(string(buf))
 			return nil, err
 		}
-		return cp.GetCredential(ctx, proxyHost)
+		// Only the materials the process actually printed came from it. Inputs
+		// the credentials library fills from the environment must keep `e` (or
+		// the configured source): a blind `x` prefix would report `x,t` for
+		// AK/SK output plus an env token, and `x,w,t` for an env raw OIDC token
+		// that displaced the process's token file.
+		markedExternalMaterial := markExternalMaterialSources(cp, buf)
+		cred, credErr := cp.GetCredential(ctx, proxyHost)
+		if credErr != nil {
+			return nil, credErr
+		}
+		if !markedExternalMaterial {
+			// The process supplied no material of its own. Keep any base source
+			// the library already resolved from env/config/instance (for example
+			// an OIDC token from ALIBABA_CLOUD_OIDC_TOKEN -> e,w,t); only fall
+			// back to the external `x` classification when the base is a
+			// process-carried carrier (credentials URI), anonymous, or unknown.
+			if len(cp.resolvedCredentialPath) == 0 || !isResolvedMaterialSource(cp.resolvedCredentialPath[0]) {
+				cp.resolvedCredentialPath = externalCredentialPath(cp.resolvedCredentialPath)
+			}
+		}
+		return cred, nil
 
 	case CredentialsURI:
 		if isExternalCredentialSourceDisabled() {
@@ -782,6 +1157,10 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 			cp.StsToken = token.SecurityToken
 			// update expiration
 			cp.StsExpiration = token.ExpirationInt64 - 5
+			// The fresh CloudSSO STS replaced the whole triple; drop any stale
+			// flag/env sources so a later cached read reports the login chain
+			// (c,l,t) instead of a mixed m.
+			cp.sourceAK, cp.sourceSK, cp.sourceSTS = "c", "c", "c"
 			// flush back
 			conf, err := hookLoadOrCreateConfiguration(LoadOrCreateConfiguration)(getConfigurePath(ctx))
 			if err != nil {
@@ -797,6 +1176,8 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 			if err != nil {
 				return nil, err
 			}
+		} else {
+			usedCachedSTS = true
 		}
 		config.SetType("sts").
 			SetAccessKeyId(cp.AccessKeyId).
@@ -817,6 +1198,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		// if sts not expired, and all sts info not empty, just return
 		if stsExpiration > currentUnixTime &&
 			cp.AccessKeyId != "" && cp.AccessKeySecret != "" && cp.StsToken != "" {
+			usedCachedSTS = true
 			config.SetType("sts").
 				SetAccessKeyId(cp.AccessKeyId).
 				SetAccessKeySecret(cp.AccessKeySecret).
@@ -827,6 +1209,12 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 			if err != nil {
 				return nil, err
 			}
+			// The exchange replaced the whole STS triple with fresh materials from
+			// the OAuth login chain, so a flag/env token that was overlaid before
+			// the refresh no longer signs the request. Reset the material sources
+			// to the login base; otherwise a later cached GetCredential sees the
+			// stale "p"/"e" marker and misreports the chain (m,t instead of c,v,t).
+			cp.sourceAK, cp.sourceSK, cp.sourceSTS = "c", "c", "c"
 			conf, err := hookLoadOrCreateConfiguration(LoadOrCreateConfiguration)(getConfigurePath(ctx))
 			if err != nil {
 				return nil, err
@@ -860,7 +1248,28 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		}
 	}
 
-	return credentialsv2.NewCredential(config)
+	cred, credErr := credentialsv2.NewCredential(config)
+	if credErr != nil {
+		return nil, credErr
+	}
+	if resolvedPath == nil {
+		resolvedPath = cp.materializedCredentialPath()
+		if usedCachedSTS && anyNonCacheSource(cp.sourceAK, cp.sourceSK, cp.sourceSTS) {
+			// A flag or environment value replaced part of the cached STS without
+			// going through the OAuth/CloudSSO login exchange, so claiming the
+			// login step (v/l) would misattribute provenance. Report the merged
+			// source of the three materials that actually signed: any partial
+			// override is m, a complete flag triple is p. A fully reused cache
+			// keeps the login chain from materializedCredentialPath above.
+			resolvedPath = []string{mergeMaterialSources(
+				[2]string{cp.sourceAK, cp.AccessKeyId},
+				[2]string{cp.sourceSK, cp.AccessKeySecret},
+				[2]string{cp.sourceSTS, cp.StsToken},
+			), "t"}
+		}
+	}
+	cp.resolvedCredentialPath = resolvedPath
+	return cred, nil
 }
 
 var saveConfigurationFunc = SaveConfigurationWithContext

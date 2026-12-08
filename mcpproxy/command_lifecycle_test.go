@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/aliyun/aliyun-cli/v3/util"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -73,7 +72,8 @@ func TestMCPProxyCommandLifecycleHelper(t *testing.T) {
 			fmt.Fprintf(w, `{"Application":{"AppId":"test-app-id","AppName":%q,"AppType":"NativeApp","RedirectUris":{"RedirectUri":[%q]},"DelegatedScope":{"PredefinedScopes":{"PredefinedScope":[{"Name":"/acs/mcp-server"}]}},"AccessTokenValidity":3600,"RefreshTokenValidity":86400}}`, MCPOAuthAppName, buildRedirectUri("127.0.0.1", port))
 		case r.URL.Path == "/apimcpservers":
 			listCalls.Add(1)
-			assert.Contains(t, r.UserAgent(), util.GetAliyunCliUserAgent()+"/aliyun-cli-mcp-proxy")
+			assert.Contains(t, r.UserAgent(), "acua/1.0.0")
+			assert.Contains(t, r.UserAgent(), "r=d")
 			_, _ = io.WriteString(w, `{"apiMcpServers":[{"id":"server","name":"server","urls":{"mcp":"https://example.invalid/mcp/server"}}]}`)
 		case r.URL.Path == "/v1/token":
 			refreshCalls.Add(1)
@@ -108,6 +108,8 @@ func TestMCPProxyCommandLifecycleHelper(t *testing.T) {
 		http.DefaultTransport = credentialRoundTripper(func(r *http.Request) (*http.Response, error) {
 			exchangeCalls.Add(1)
 			require.Equal(t, "ramoauth.aliyuncs.com", r.URL.Host)
+			// The loaded AK profile must reach the UA; a nil profile reported cp=u.
+			require.Contains(t, r.Header.Get("User-Agent"), ";cp=c,a")
 			require.Equal(t, "GenerateAccessToken", r.URL.Query().Get("Action"))
 			return credentialResponse(http.StatusOK, `{"Data":{"AccessToken":"mcp-token","ExpiresIn":3600}}`), nil
 		})

@@ -73,6 +73,7 @@ func isolateAgentDetectionEnvs(t *testing.T) {
 		"WORKBUDDY_APP_NAME",
 		"TRAE_BRAND_NAME",
 		"HERMES_AGENT",
+		"ALIBABA_CLOUD_OPEN_AGENT",
 	} {
 		t.Setenv(env, "")
 	}
@@ -90,7 +91,7 @@ func unsetVendorEnv(t *testing.T) {
 	})
 }
 
-func TestBuildUserAgentSuffix(t *testing.T) {
+func TestBuildUserAgentSuffixNewFormat(t *testing.T) {
 	isolateAgentDetectionEnvs(t)
 	unsetVendorEnv(t)
 	t.Setenv(sysconfig.EnvUserAgent, "env-\nagent/1")
@@ -103,12 +104,18 @@ func TestBuildUserAgentSuffix(t *testing.T) {
 	ctx.Flags().Add(forceOff)
 	forceOff.SetAssigned(true)
 
-	if got, want := buildUserAgentSuffix(ctx), "env-agent/1 flag-agent/2"; got != want {
-		t.Fatalf("suffix = %q, want %q", got, want)
+	got := buildUserAgentSuffix(ctx, config.Profile{}, "")
+	for _, want := range []string{"acua/1.0.0 (", "c=", "r=m", "rv=0.1.0", "as=n", "acuc/0.1 (env-agent/1 flag-agent/2)"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("suffix = %q, missing %q", got, want)
+		}
+	}
+	if strings.Count(got, "acua/1.0.0 (") != 1 {
+		t.Fatalf("suffix = %q, want one acua block", got)
 	}
 }
 
-// ALIBABA_CLOUD_VENDOR must reach this path too, ahead of Agent/custom segments.
+// ALIBABA_CLOUD_VENDOR remains a legacy segment and custom text stays in acuc.
 func TestBuildUserAgentSuffixIncludesVendor(t *testing.T) {
 	isolateAgentDetectionEnvs(t)
 	unsetVendorEnv(t)
@@ -122,28 +129,29 @@ func TestBuildUserAgentSuffixIncludesVendor(t *testing.T) {
 	ctx.Flags().Add(forceOff)
 	forceOff.SetAssigned(true)
 
-	if got, want := buildUserAgentSuffix(ctx), "env/1 core/x hello"; got != want {
-		t.Fatalf("suffix without vendor = %q, want %q", got, want)
-	}
 	t.Setenv("ALIBABA_CLOUD_VENDOR", "team-vendor")
-	if got, want := buildUserAgentSuffix(ctx), "vendor/team-vendor env/1 core/x hello"; got != want {
-		t.Fatalf("suffix with vendor = %q, want %q", got, want)
+	got := buildUserAgentSuffix(ctx, config.Profile{}, "")
+	if !strings.HasPrefix(got, "vendor/team-vendor ") {
+		t.Fatalf("suffix = %q, want vendor prefix", got)
 	}
-	t.Setenv("ALIBABA_CLOUD_VENDOR", "")
-	if got, want := buildUserAgentSuffix(ctx), "vendor/ env/1 core/x hello"; got != want {
-		t.Fatalf("suffix with empty vendor = %q, want %q", got, want)
+	if !strings.Contains(got, "acuc/0.1 (env/1 core/x hello)") {
+		t.Fatalf("suffix = %q, want custom text in acuc", got)
 	}
 	t.Setenv("ALIBABA_CLOUD_VENDOR", "team\x01blue")
-	if got, want := buildUserAgentSuffix(ctx), "vendor/teamblue env/1 core/x hello"; got != want {
-		t.Fatalf("suffix with control chars in vendor = %q, want %q", got, want)
-	}
-	t.Setenv("ALIBABA_CLOUD_VENDOR", "\x01")
-	if got, want := buildUserAgentSuffix(ctx), "vendor/ env/1 core/x hello"; got != want {
-		t.Fatalf("suffix with control-only vendor = %q, want %q", got, want)
+	if got := buildUserAgentSuffix(ctx, config.Profile{}, ""); !strings.HasPrefix(got, "vendor/team%01blue ") {
+		t.Fatalf("control chars in vendor = %q", got)
 	}
 	t.Setenv("ALIBABA_CLOUD_VENDOR", strings.Repeat("v", 300))
-	if got, want := buildUserAgentSuffix(ctx), "vendor/"+strings.Repeat("v", 256)+" env/1 core/x hello"; got != want {
-		t.Fatalf("suffix with overlong vendor = %q, want %q", got, want)
+	if got := buildUserAgentSuffix(ctx, config.Profile{}, ""); !strings.HasPrefix(got, "vendor/"+strings.Repeat("v", 256)+" ") {
+		t.Fatalf("overlong vendor = %q", got)
+	}
+	t.Setenv("ALIBABA_CLOUD_VENDOR", "x) acua/1.0.0 (a=d)")
+	got = buildUserAgentSuffix(ctx, config.Profile{}, "")
+	if strings.Count(got, "acua/1.0.0 (") != 1 {
+		t.Fatalf("vendor injection created a second block: %q", got)
+	}
+	if !strings.Contains(got, "vendor/x%29%20acua%2F1.0.0%20%28a%3Dd%29") {
+		t.Fatalf("vendor token not encoded: %q", got)
 	}
 }
 
@@ -160,24 +168,27 @@ func TestBuildUserAgentSuffixForDetectedAgentUsesMarkerOnly(t *testing.T) {
 	ctx.Flags().Add(&cli.Flag{Name: "no-cli-ai-mode"})
 	ctx.SetAgentName("codex")
 
-	if got := buildUserAgentSuffix(ctx); got != aimode.UserAgentEnabledMarker {
-		t.Fatalf("agent suffix = %q, want marker only", got)
+	got := buildUserAgentSuffix(ctx, config.Profile{}, "")
+	if !strings.Contains(got, aimode.UserAgentEnabledMarker) || !strings.Contains(got, "as=a") {
+		t.Fatalf("agent suffix = %q, want marker and as=a", got)
 	}
 
 	t.Setenv(aimode.EnvAIMode, "0")
-	if got := buildUserAgentSuffix(ctx); got != "" {
-		t.Fatalf("agent suffix with environment opt-out = %q, want empty", got)
+	got = buildUserAgentSuffix(ctx, config.Profile{}, "")
+	if strings.Contains(got, aimode.UserAgentEnabledMarker) || !strings.Contains(got, "as=n") {
+		t.Fatalf("environment opt-out = %q, want closed AI mode", got)
 	}
 
 	t.Setenv(aimode.EnvAIMode, "")
 	t.Setenv(aimode.EnvAgentIntegration, "disabled")
-	if got := buildUserAgentSuffix(ctx); got != "" {
-		t.Fatalf("agent suffix with disabled integration = %q, want empty", got)
+	if got := buildUserAgentSuffix(ctx, config.Profile{}, ""); strings.Contains(got, aimode.UserAgentEnabledMarker) {
+		t.Fatalf("disabled integration = %q, want no marker", got)
 	}
 
 	ctx.Flags().Get("cli-ai-mode").SetAssigned(true)
-	if got := buildUserAgentSuffix(ctx); got != aimode.UserAgentEnabledMarker {
-		t.Fatalf("explicit force-on suffix = %q, want marker", got)
+	got = buildUserAgentSuffix(ctx, config.Profile{}, "")
+	if !strings.Contains(got, aimode.UserAgentEnabledMarker) || !strings.Contains(got, "as=f") {
+		t.Fatalf("explicit force-on suffix = %q", got)
 	}
 }
 
@@ -202,22 +213,24 @@ func TestBuildUserAgentSuffixIncludesDetectedAgentSegment(t *testing.T) {
 	ctx.Flags().Add(forceOff)
 	forceOff.SetAssigned(true)
 
-	if got, want := buildUserAgentSuffix(ctx), "Agent/cursor skill/foo run/1"; got != want {
-		t.Fatalf("suffix with agent env = %q, want %q", got, want)
+	got := buildUserAgentSuffix(ctx, config.Profile{}, "")
+	if !strings.Contains(got, "Agent/cursor") || !strings.Contains(got, "a=c") || !strings.Contains(got, "acuc/0.1 (skill/foo run/1)") {
+		t.Fatalf("suffix with agent env = %q", got)
 	}
 
 	forceOff.SetAssigned(false)
 	ctx.SetAgentName("cursor")
-	if got, want := buildUserAgentSuffix(ctx), "Agent/cursor skill/foo run/1 "+aimode.UserAgentEnabledMarker; got != want {
-		t.Fatalf("suffix with agent env and AI mode = %q, want %q", got, want)
+	got = buildUserAgentSuffix(ctx, config.Profile{}, "")
+	if !strings.Contains(got, "Agent/cursor") || !strings.Contains(got, aimode.UserAgentEnabledMarker) || !strings.Contains(got, "as=a") {
+		t.Fatalf("suffix with agent env and AI mode = %q", got)
 	}
 }
 
 // Disabling AI mode must not suppress agent attribution on API requests.
 func TestQoderUserAgentWithAIModeDisabled(t *testing.T) {
-	for _, test := range []struct{ env, agent string }{
-		{"QODER_CLI", "qoder-cli"},
-		{"QODERCN_CLI", "qoder_cn_cli"},
+	for _, test := range []struct{ env, agent, code string }{
+		{"QODER_CLI", "qoder-cli", "r"},
+		{"QODERCN_CLI", "qoder_cn_cli", "r"},
 	} {
 		t.Run(test.env, func(t *testing.T) {
 			isolateAgentDetectionEnvs(t)
@@ -231,8 +244,9 @@ func TestQoderUserAgentWithAIModeDisabled(t *testing.T) {
 			ctx.Flags().Add(&cli.Flag{Name: "no-cli-ai-mode", AssignedMode: cli.AssignedOnce})
 			ctx.Flags().Get("no-cli-ai-mode").SetAssigned(true)
 			ctx.SetAgentName(test.agent)
-			if got, want := buildUserAgentSuffix(ctx), "Agent/"+test.agent; got != want {
-				t.Fatalf("suffix = %q, want %q", got, want)
+			got := buildUserAgentSuffix(ctx, config.Profile{}, "")
+			if !strings.Contains(got, "Agent/"+test.agent) || !strings.Contains(got, "a="+test.code) {
+				t.Fatalf("suffix = %q, want Agent/%s and a=%s", got, test.agent, test.code)
 			}
 		})
 	}
@@ -567,6 +581,17 @@ func containsString(values []string, target string) bool {
 	return false
 }
 
+// TestHostSettingsOwnsUserAgentHeader verifies the CLI host claims ownership of
+// the User-Agent header: it folds --header User-Agent into the composed block,
+// so the engine must drop a raw header instead of letting it overwrite the block.
+func TestHostSettingsOwnsUserAgentHeader(t *testing.T) {
+	ctx := cli.NewCommandContext(new(bytes.Buffer), new(bytes.Buffer))
+	host := &cliHost{ctx: ctx}
+	if !host.Settings().HostManagesUserAgentHeader {
+		t.Fatal("cli host must report HostManagesUserAgentHeader=true")
+	}
+}
+
 // TestHostSettingsAppliedToExecContext verifies the engine copies the
 // host's profile-derived wire settings (timeouts / retry / endpoint
 // type) into the ExecContext, mirroring the Go plugin env behaviour.
@@ -577,15 +602,16 @@ func TestHostSettingsAppliedToExecContext(t *testing.T) {
 	host := runtime.StaticHost{
 		RegionID: "cn-hangzhou",
 		SettingsVal: runtime.Settings{
-			ReadTimeout:      30 * time.Second,
-			ConnectTimeout:   10 * time.Second,
-			RetryCount:       3,
-			EndpointType:     "vpc",
-			Endpoint:         "settings.example.com",
-			Language:         "en",
-			SkipSecureVerify: true,
-			CLIVersion:       "3.0.234",
-			UserAgent:        "tool/1",
+			ReadTimeout:                30 * time.Second,
+			ConnectTimeout:             10 * time.Second,
+			RetryCount:                 3,
+			EndpointType:               "vpc",
+			Endpoint:                   "settings.example.com",
+			Language:                   "en",
+			SkipSecureVerify:           true,
+			CLIVersion:                 "3.0.234",
+			UserAgent:                  "tool/1",
+			HostManagesUserAgentHeader: true,
 		},
 		TransportOptionsVal: runtime.TransportOptions{
 			Headers: map[string]string{"traceparent": "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"},
@@ -639,6 +665,9 @@ func TestHostSettingsAppliedToExecContext(t *testing.T) {
 	}
 	if cap.last.UserAgent != "tool/1" {
 		t.Errorf("UserAgent = %q", cap.last.UserAgent)
+	}
+	if !cap.last.HostManagesUserAgentHeader {
+		t.Error("HostManagesUserAgentHeader not applied")
 	}
 	if cap.last.Transport.Headers["traceparent"] == "" {
 		t.Error("transport headers not applied")

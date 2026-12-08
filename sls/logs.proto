@@ -12,7 +12,7 @@ message LogContent {
 message Log {
     required uint32 Time = 1;  // UNIX Time Format
     repeated LogContent Contents = 2;
-    optional uint32 TimeNs = 4;  // for time nano part
+    optional fixed32 TimeNs = 4;  // for time nano part
 }
 
 message LogTag {

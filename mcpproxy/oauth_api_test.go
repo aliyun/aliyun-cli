@@ -118,6 +118,9 @@ func TestOAuthApplicationAPIsMapRequestsAndResponses(t *testing.T) {
 		switch action {
 		case "GetApplication":
 			require.Equal(t, "app-id", req.URL.Query().Get("AppId"))
+			// The IMS endpoint comes from the local region map, not a user flag.
+			require.Contains(t, req.Header.Get("User-Agent"), ";ep=l")
+			require.Contains(t, req.Header.Get("User-Agent"), "acua/1.0.0 (")
 			return sdkJSONResponse(`{"Application":` + applicationJSON + `}`), nil
 		case "ListApplications":
 			return sdkJSONResponse(`{"Applications":{"Application":[{"AppName":"other"},` + applicationJSON + `]}}`), nil
@@ -198,6 +201,10 @@ func TestListMCPServersAndStartValidation(t *testing.T) {
 	installAPIHandler(t, func(req *http.Request) (*http.Response, error) {
 		require.Equal(t, "ListApiMcpServers", sdkAction(req))
 		require.Equal(t, "/apimcpservers", req.URL.Path)
+		ua := req.Header.Get("User-Agent")
+		require.Contains(t, ua, "aliyun-cli-mcp-proxy")
+		require.Contains(t, ua, ";cp=c,a")
+		require.Contains(t, ua, ";ep=l")
 		return sdkJSONResponse(body), nil
 	})
 	servers, err := ListMCPServers(ctx, RegionCN)

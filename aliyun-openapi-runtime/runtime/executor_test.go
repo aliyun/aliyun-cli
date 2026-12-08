@@ -80,14 +80,21 @@ func TestApplyReservedOptions(t *testing.T) {
 	api := rpcAPI()
 	req := newAssembledRequest(api)
 	ec := &ExecContext{
-		API:          api,
-		Version:      "2025-01-01",
-		Region:       "cn-beijing",
-		Endpoint:     "custom.example.com",
-		ExtraQuery:   map[string]string{"PageSize": "10"},
-		ExtraHeaders: map[string]string{"x-test": "value"},
-		RawBody:      `{"name":"demo"}`,
-		ForceHTTP:    true,
+		API:        api,
+		Version:    "2025-01-01",
+		Region:     "cn-beijing",
+		Endpoint:   "custom.example.com",
+		ExtraQuery: map[string]string{"PageSize": "10"},
+		ExtraHeaders: map[string]string{
+			"x-test":     "value",
+			"User-Agent": "team/blue",
+			"user-agent": "team/blue",
+		},
+		RawBody:   `{"name":"demo"}`,
+		ForceHTTP: true,
+		// The CLI host folds --header User-Agent into the composed block and owns
+		// the header; this exercises the drop path.
+		HostManagesUserAgentHeader: true,
 	}
 
 	if err := applyReservedOptions(req, ec); err != nil {
@@ -99,8 +106,38 @@ func TestApplyReservedOptions(t *testing.T) {
 	if req.Protocol != "HTTP" || req.Query["PageSize"] != "10" || req.Headers["x-test"] != "value" {
 		t.Fatalf("wire options not applied: %+v", req)
 	}
+	// A raw User-Agent header would replace the whole official block; the host
+	// diverts it into the customer block instead.
+	if _, ok := req.Headers["User-Agent"]; ok {
+		t.Fatalf("custom User-Agent leaked into request headers: %+v", req.Headers)
+	}
+	if _, ok := req.Headers["user-agent"]; ok {
+		t.Fatalf("custom user-agent leaked into request headers: %+v", req.Headers)
+	}
 	if req.Body != `{"name":"demo"}` {
 		t.Fatalf("raw body = %#v", req.Body)
+	}
+}
+
+// Independent runtime hosts (e.g. StaticHost embedders) do not fold --header
+// User-Agent into the composed block, so the engine must keep the raw header
+// instead of silently dropping the customer identity.
+func TestApplyReservedOptionsPreservesUserAgentForStandaloneHost(t *testing.T) {
+	api := rpcAPI()
+	req := newAssembledRequest(api)
+	ec := &ExecContext{
+		API:      api,
+		Endpoint: "custom.example.com",
+		ExtraHeaders: map[string]string{
+			"User-Agent": "team/blue",
+		},
+	}
+
+	if err := applyReservedOptions(req, ec); err != nil {
+		t.Fatalf("applyReservedOptions: %v", err)
+	}
+	if got := req.Headers["User-Agent"]; got != "team/blue" {
+		t.Fatalf("standalone host User-Agent = %q, want team/blue", got)
 	}
 }
 
@@ -886,4 +923,27 @@ func TestAssembleWildcardPathUsesCompleteParameterValue(t *testing.T) {
 	if got, want := req.Pathname, "/api/v1/providers/qqq/products/dd/resources/dddd%3A4"; got != want {
 		t.Fatalf("Pathname = %q, want %q", got, want)
 	}
+}
+
+func TestRefreshUserAgentForEndpointFallsBackToUserAgentFunc(t *testing.T) {
+	ec := &ExecContext{UserAgent: "old", UserAgentFunc: func() string { return "new" }}
+	ec.RefreshUserAgentForEndpoint("p")
+	if ec.UserAgent != "new" {
+		t.Fatalf("UserAgent = %q, want %q", ec.UserAgent, "new")
+	}
+
+	keep := &ExecContext{UserAgent: "keep", UserAgentFunc: func() string { return "" }}
+	keep.RefreshUserAgentForEndpoint("p")
+	if keep.UserAgent != "keep" {
+		t.Fatalf("UserAgent = %q, want %q", keep.UserAgent, "keep")
+	}
+
+	explicit := &ExecContext{UserAgent: "old", UserAgentForEndpoint: func(string) string { return "pricing" }}
+	explicit.RefreshUserAgentForEndpoint("p")
+	if explicit.UserAgent != "pricing" {
+		t.Fatalf("UserAgent = %q, want %q", explicit.UserAgent, "pricing")
+	}
+
+	var nilContext *ExecContext
+	nilContext.RefreshUserAgentForEndpoint("p")
 }

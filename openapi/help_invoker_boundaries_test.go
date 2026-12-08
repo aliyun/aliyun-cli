@@ -135,9 +135,9 @@ func TestLegacyInvokerCustomUserAgentOrderAndTokens(t *testing.T) {
 	_, err := invoker.client.Send(invoker.request)
 	require.NoError(t, err)
 
-	require.Contains(t, userAgent, "vendor/teamvendor")
-	require.Equal(t, 1, strings.Count(userAgent, "vendor/teamvendor"))
-	require.Contains(t, userAgent, "team/blue hello team/green")
+	require.Contains(t, userAgent, "vendor/team%01vendor")
+	require.Equal(t, 1, strings.Count(userAgent, "vendor/team%01vendor"))
+	require.Contains(t, userAgent, "acuc/0.1 (team/blue hello team/green)")
 	require.NotContains(t, userAgent, "hello/")
 	require.NotContains(t, userAgent, "\x01")
 }

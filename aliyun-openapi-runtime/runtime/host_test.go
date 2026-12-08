@@ -25,7 +25,7 @@ func TestStaticHostReturnsConfiguredValues(t *testing.T) {
 	if got := host.Region(); got != "cn-hangzhou" {
 		t.Fatalf("Region() = %q", got)
 	}
-	if got := host.Settings(); got != settings {
+	if got := host.Settings(); !reflect.DeepEqual(got, settings) {
 		t.Fatalf("Settings() = %#v, want %#v", got, settings)
 	}
 	if got := host.TransportOptions(); !reflect.DeepEqual(got, transport) {
