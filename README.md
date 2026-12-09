@@ -153,6 +153,8 @@ aliyun configure telemetry disable
 
 You can also disable it by setting `ALIBABA_CLOUD_CLI_TELEMETRY_DISABLE=1`. See [Telemetry data collection](./docs/en/telemetry.md) for the collected information and available controls.
 
+Starting with version 3.6.1, the CLI also sends a User-Agent header with every cloud API request. It describes the client environment and request context, such as the operating system, CPU architecture, CLI and plugin versions, a recognized agent, the credential source type, and AI mode. It does not include credential values, business data, or request and response bodies. You can append your own identifier with `ALIBABA_CLOUD_USER_AGENT`, `--user-agent`, or the AI mode `user_agent` setting. The same [Telemetry data collection](./docs/en/telemetry.md) guide covers both telemetry and User-Agent data collection.
+
 ## Troubleshoot
 
 [OpenAPI Troubleshoot](https://api.aliyun.com/troubleshoot?source=github_sdk) helps diagnose OpenAPI request failures by `RequestId` or error message.

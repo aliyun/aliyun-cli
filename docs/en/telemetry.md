@@ -41,6 +41,43 @@ The structured telemetry events described above do not collect:
 
 This scope applies to the telemetry events constructed and uploaded by the CLI. It does not cover network access logs or business requests you explicitly send to cloud services. The telemetry endpoint's response `requestId` and `telemetryRequestId` are used only in local diagnostic logs.
 
+## User-Agent data collection
+
+Starting with Alibaba Cloud CLI 3.6.1, the CLI sends a User-Agent header with every cloud API request. Telemetry is uploaded after a command finishes, while the User-Agent is sent with the request itself and describes the client environment and request context. Alibaba Cloud uses it to identify client version and runtime compatibility issues, improve the AI programming experience, and adapt CLI behavior for specific agent tools.
+
+The User-Agent carries the following information:
+
+| Category | Description |
+| --- | --- |
+| Client and runtime | Operating system, CPU architecture, CLI version, plugin name and version, dependency versions, how the command is executed, and whether API definition data comes from the built-in metadata or a plugin. |
+| Agent identity | The AI tool that initiated the call (for example, Cursor or Claude Code), recognized from environment variables. Only a fixed name is reported; variable values are not collected. The CLI uses it to enable AI mode automatically, diagnose compatibility issues, and improve the user experience. |
+| Credential source | How credentials are obtained, such as reading an AccessKey from a configuration file or assuming a role for temporary credentials. Only the source type is reported; credential values are not collected. |
+| Request behavior | Synchronous or asynchronous calls, automatic pagination, status waiting, and whether the endpoint was specified by the user or resolved automatically. |
+| MCP origin | Whether the request was triggered by an official Alibaba Cloud MCP tool. |
+| AI mode | Whether AI mode is enabled and how it was enabled (command option, environment variable, configuration file, automatic agent detection, or default). |
+
+### Custom User-Agent
+
+You can append your own identifier to the User-Agent. Set it with any of the following:
+
+- The `ALIBABA_CLOUD_USER_AGENT` environment variable.
+- The `--user-agent` command option.
+- The `user_agent` field in the AI mode configuration file.
+
+Each value keeps at most 256 bytes and only printable ASCII characters; other characters are removed. Multiple values are joined with a single space in the order above.
+
+Do not put credentials, account identities, or other sensitive information in custom User-Agent content.
+
+A request's User-Agent combines several parts. For example, with the custom content `team/blue`:
+
+```text
+AlibabaCloud (darwin; arm64) Golang/1.26.9 Core/1.63.22 Aliyun-CLI/3.6.1 acua/1.0.0 (c=3.6.1;r=i;a=b;cp=c,a;as=n) acuc/0.1 (team/blue)
+```
+
+The `acua` block carries the official client information described above. The `acuc` block carries custom content and is omitted when no custom content is set.
+
+The User-Agent does not carry credentials, account identity information, hardware or host identifiers, session or process identifiers, request IDs, business data, request or response bodies, error messages, local paths, the profile region, or a client IP field.
+
 ## Manage telemetry
 
 Telemetry settings apply across profiles in the same user's configuration directory and control telemetry for both ordinary commands and internal plugins.
