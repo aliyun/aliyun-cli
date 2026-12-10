@@ -164,13 +164,13 @@ func buildIdentity() (lang, sdk, sg string) {
 		// A local-path replace has no traceable SDK release: report the
 		// identity as unknown instead of the original require version.
 		if release, ok := moduleRelease(dep); ok {
-			return lang, release, "2"
+			return lang, sdkDisplay(release), "2"
 		}
 		return lang, "", "u"
 	}
 	if info.Main.Path == v2Path {
 		if release, ok := moduleRelease(&info.Main); ok {
-			return lang, release, "2"
+			return lang, sdkDisplay(release), "2"
 		}
 		return lang, "", "u"
 	}
@@ -191,6 +191,21 @@ func moduleRelease(dep *debug.Module) (string, bool) {
 		return dep.Replace.Path + "@" + dep.Replace.Version, true
 	}
 	return "", false
+}
+
+// sdkCoreName is the display name of the SDK core library in the `d` field,
+// which identifies the core library and release rather than its Go module path.
+const sdkCoreName = "openapi-core"
+
+// sdkDisplay renders moduleRelease as `<core name>@<release>`. moduleRelease
+// yields `<module path>@<release>`; the path is dropped so `d` reports the core
+// library name regardless of the linked or replaced module path. The release is
+// emitted without its leading "v", per the UA spec (d=openapi-core@0.3.20).
+func sdkDisplay(release string) string {
+	if i := strings.LastIndex(release, "@"); i >= 0 {
+		return sdkCoreName + "@" + strings.TrimPrefix(release[i+1:], "v")
+	}
+	return sdkCoreName
 }
 
 // LegacyPrefix returns the legacy identity segments that existing parsers read:
