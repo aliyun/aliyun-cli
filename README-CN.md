@@ -151,6 +151,8 @@ aliyun configure telemetry disable
 
 也可以设置环境变量 `ALIBABA_CLOUD_CLI_TELEMETRY_DISABLE=1` 关闭遥测。采集范围与管理方式详见[遥测数据采集](./docs/zh-CN/telemetry.md)。
 
+从 3.6.1 版本起，CLI 还会在每个云 API 请求中发送 User-Agent 请求头，用于描述客户端环境与请求上下文，例如操作系统、CPU 架构、CLI 与插件版本、识别到的 Agent、凭证获取方式类型和 AI 模式等；不包含凭证值、业务数据或请求与响应正文。可以通过 `ALIBABA_CLOUD_USER_AGENT`、`--user-agent` 或 AI 模式的 `user_agent` 配置追加自定义标识。遥测与 User-Agent 的采集范围统一见[遥测数据采集](./docs/zh-CN/telemetry.md)指南。
+
 ## 问题诊断
 
 [OpenAPI 问题诊断](https://api.aliyun.com/troubleshoot?source=github_sdk) 可通过 `RequestId` 或报错信息定位 OpenAPI 调用问题。
