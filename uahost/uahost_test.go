@@ -98,7 +98,8 @@ func TestBuildBlockRouteAndFields(t *testing.T) {
 	assert.True(t, strings.HasPrefix(block, "acua/1.0.0 ("))
 	assert.Contains(t, block, "r=i")
 	assert.Contains(t, block, "l=Go/")
-	assert.Contains(t, block, "d=github.com/alibabacloud-go/darabonba-openapi/v2@")
+	assert.Contains(t, block, "d=openapi-core@")
+	assert.NotContains(t, block, "darabonba-openapi")
 	assert.Contains(t, block, "sg=2")
 	assert.Contains(t, block, "pv=n")
 	assert.Contains(t, block, "a=u")
@@ -517,7 +518,9 @@ func TestBuildIdentityUsesReplacedSDKRelease(t *testing.T) {
 		}},
 	})
 	block := BuildBlock(nil, nil, Options{Route: RouteInner})
-	assert.Contains(t, block, "d=github.com/alibabacloud-go/darabonba-openapi/v2@v2.2.4")
+	assert.Contains(t, block, "d=openapi-core@2.2.4")
+	assert.NotContains(t, block, "openapi-core@v")
+	assert.NotContains(t, block, "darabonba-openapi")
 	assert.NotContains(t, block, "v2.2.2")
 	assert.Contains(t, block, "sg=2")
 }
@@ -533,7 +536,7 @@ func TestBuildIdentityLocalReplaceReportsUnknown(t *testing.T) {
 		}},
 	})
 	block := BuildBlock(nil, nil, Options{Route: RouteInner})
-	assert.NotContains(t, block, "d=github")
+	assert.NotContains(t, block, "d=openapi-core")
 	assert.NotContains(t, block, "v2.2.2")
 	assert.Contains(t, block, "sg=u")
 }
@@ -576,7 +579,7 @@ func TestBuildIdentityResolvesReplacementGraphs(t *testing.T) {
 					{Path: v2Path, Version: "v2.2.2", Replace: &debug.Module{Path: v2Path, Version: "v2.2.4"}},
 				},
 			},
-			ok: true, wantSDK: v2Path + "@v2.2.4", wantSG: "2",
+			ok: true, wantSDK: "openapi-core@2.2.4", wantSG: "2",
 		},
 		{
 			name: "main module is v2 with replacement",
@@ -587,7 +590,7 @@ func TestBuildIdentityResolvesReplacementGraphs(t *testing.T) {
 					Replace: &debug.Module{Path: v2Path, Version: "v2.2.4"},
 				},
 			},
-			ok: true, wantSDK: v2Path + "@v2.2.4", wantSG: "2",
+			ok: true, wantSDK: "openapi-core@2.2.4", wantSG: "2",
 		},
 		{
 			name: "main module is v2 local replace",
@@ -614,6 +617,12 @@ func TestBuildIdentityResolvesReplacementGraphs(t *testing.T) {
 	sdk, ok := moduleRelease(nil)
 	assert.False(t, ok)
 	assert.Empty(t, sdk)
+}
+
+func TestSDKDisplay(t *testing.T) {
+	assert.Equal(t, "openapi-core@2.2.4", sdkDisplay("github.com/alibabacloud-go/darabonba-openapi/v2@v2.2.4"))
+	assert.Equal(t, "openapi-core@1.0.2", sdkDisplay("example.com/fork@v1.0.2"))
+	assert.Equal(t, "openapi-core", sdkDisplay("no-release"))
 }
 
 func TestBuildBlockOmitSDKIdentity(t *testing.T) {
