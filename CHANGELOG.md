@@ -2,6 +2,19 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.6.3
+
+13 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/d8754a527a918480fec497b689e7cbac42ad0f33...2b9b833afb8b1b6d7a5e77ecf437b6bc8d7abf1d)
+
+### v3.6.2
+
+49 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/8139b8fbf4bfdf0d2dd69baa1d1f4e9782d8023a...d8754a527a918480fec497b689e7cbac42ad0f33)
+
+Check whether these API removals affect your scripts.
+
+- mssp (`2016-12-28`) — `CreateServiceWorkOrder`, `DisposeServiceWorkOrder`, `DisposeWorkTask`, `PageServiceCustomer`, `SendCustomEvent`.
+- rtc (`2018-01-11`) — `UpdateRecordTask`.
+
 ### v3.6.1
 
 - Updated the host CLI User-Agent to `1.0.0`.
