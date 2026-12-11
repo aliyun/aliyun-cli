@@ -38,11 +38,6 @@ func splitProcessCommand(command string) ([]string, error) {
 }
 
 func splitProcessCommandForOS(command, goos string) ([]string, error) {
-	command = strings.TrimSpace(command)
-	if command == "" {
-		return nil, fmt.Errorf("process_command is empty")
-	}
-
 	windows := goos == "windows"
 	var args []string
 	var current strings.Builder
