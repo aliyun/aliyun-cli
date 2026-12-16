@@ -2,6 +2,14 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.6.6
+
+19 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/52faa391fab76557d26b96d2b9c8e8b01434b6e2...8bf66d26550db93f246074b900baeab4a8fa83de)
+
+Check whether these API removals affect your scripts.
+
+- Dyvmsapi (`2017-05-25`) — `ClinkAgentStatus`, `ClinkCdrObDetails`, `ClinkCreateClient`, `ClinkCreateEnterprisePause`, `ClinkCreateExten`, `ClinkDeleteClient`, `ClinkDeleteExten`, `ClinkDescribeCdrIb`, `ClinkDescribeCdrIbDetails`, `ClinkDescribeCdrOb`, `ClinkDescribeCdrObDetails`, `ClinkDescribeClient`, `ClinkDescribeQueue`, `ClinkDescribeRecordFileUrl`, `ClinkDetailCdrIb`, `ClinkListCdrIb`, `ClinkListCdrIbAgent`, `ClinkListCdrIbs`, `ClinkListCdrOb`, `ClinkListCdrObs`, `ClinkListClients`, `ClinkListEnterprisePauses`, `ClinkListExtens`, `ClinkListIvrNodes`, `ClinkUpdateClient`, `CloudCreateAgent`, `CloudListAssignedAgentGroup`, `CloudListExten`.
+
 ### v3.6.5
 
 13 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/ac4af8ef6f91fa5171a958d8ed5a9cee5c91644c...52faa391fab76557d26b96d2b9c8e8b01434b6e2)
