@@ -33,6 +33,7 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/mcpproxy"
 	"github.com/aliyun/aliyun-cli/v3/meta"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig/aimode"
+	"github.com/aliyun/aliyun-cli/v3/sysconfig/telemetry"
 	"github.com/aliyun/aliyun-openapi-runtime/argparser"
 	"github.com/aliyun/aliyun-openapi-runtime/engine"
 	runtime "github.com/aliyun/aliyun-openapi-runtime/runtime"
@@ -1250,6 +1251,80 @@ func TestNormalizeAgentErrorTransport(t *testing.T) {
 		require.ErrorAs(t, got, &agentErr)
 		assert.Equal(t, endpointHelpCommand, agentErr.Envelope().Recovery.Command)
 	})
+}
+
+// A credential provider connection failure is a local CREDENTIAL_FETCH_FAILED,
+// not a business API endpoint failure. Replacing the URL-bearing transport
+// error must keep the reason code, the sanitized URL, exit code 1 in both
+// modes, and the final telemetry classification.
+func TestCredentialFetchTransportFailureKeepsCodeAndExit(t *testing.T) {
+	t.Setenv("ALIBABA_CLOUD_ENDPOINT_SUFFIX", "")
+	t.Setenv(config.EnvDisableExternalProcess, "")
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("ALL_PROXY", "")
+	t.Setenv("NO_PROXY", "127.0.0.1")
+
+	// Reserve a local port, then close it so the credential URI connection is
+	// refused without depending on any external service.
+	listener, listenErr := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, listenErr)
+	address := listener.Addr().String()
+	require.NoError(t, listener.Close())
+
+	cp := config.NewProfile("tf")
+	cp.Mode = config.CredentialsURI
+	cp.RegionId = "cn-hangzhou"
+	cp.CredentialsURI = "http://" + address + "/creds?AccessKeyId=REAL-AK&Signature=leak"
+
+	ctx := cli.NewCommandContext(new(bytes.Buffer), new(bytes.Buffer))
+	_, fetchErr := cp.GetCredential(ctx, nil)
+	require.Error(t, fetchErr)
+	require.Equal(t, telemetry.LocalErrorCredentialFetchFailed, codedLocalErrorCode(fetchErr))
+
+	// The URL-sanitization wrapper introduced in http_context.go keeps the
+	// credential error chain reachable.
+	wrapped := fmt.Errorf("init openapi client failed, %w", fetchErr)
+
+	// Production telemetry observes the raw error before normalization.
+	rawEvent, buildErr := telemetry.BuildEvent(telemetry.BuildInput{Err: wrapped})
+	require.NoError(t, buildErr)
+	require.Equal(t, "Failure", rawEvent.Result)
+	require.Equal(t, telemetry.LocalErrorCredentialFetchFailed, rawEvent.LocalErrorCode)
+	require.Empty(t, rawEvent.APIErrorCode)
+	require.Zero(t, rawEvent.HTTPStatusCode)
+
+	sanitized := sanitizeNetworkTransportError(wrapped)
+	msg := sanitized.Error()
+	require.Contains(t, msg, "request to "+address+" failed")
+	// Platform-neutral: keep the underlying dial cause (Linux "connection refused",
+	// Windows "connectex: ...") while dropping the credential-bearing URL.
+	require.Contains(t, msg, "dial tcp "+address)
+	require.NotContains(t, msg, "REAL-AK")
+	require.NotContains(t, msg, "Signature")
+	require.NotContains(t, msg, "/creds")
+
+	// The code survives sanitization for rendering and classification.
+	require.Equal(t, telemetry.LocalErrorCredentialFetchFailed, codedLocalErrorCode(sanitized))
+	sanitizedEvent, buildErr := telemetry.BuildEvent(telemetry.BuildInput{Err: sanitized})
+	require.NoError(t, buildErr)
+	require.Equal(t, "Failure", sanitizedEvent.Result)
+	require.Equal(t, telemetry.LocalErrorCredentialFetchFailed, sanitizedEvent.LocalErrorCode)
+	require.Empty(t, sanitizedEvent.APIErrorCode)
+	require.Zero(t, sanitizedEvent.HTTPStatusCode)
+
+	// AI-mode normalization renders a credential-service envelope with exit code
+	// 1; it must not fall back to business endpoint recovery (which exits 2).
+	for _, args := range [][]string{{"sls", "ListProject"}, {"sls", "list-project"}} {
+		got := normalizeAgentErrorWithSearch(sanitized, args, nil)
+		var agentErr *cli.AgentError
+		require.ErrorAs(t, got, &agentErr)
+		require.Equal(t, 1, agentErr.ExitCode())
+		require.Equal(t, "check_credential_service", agentErr.Envelope().Recovery.Action)
+		require.NotContains(t, agentErr.Envelope().Recovery.Hint, "credentials_uri")
+		require.Equal(t, "The credential service could not be reached. Check the credential provider configuration, service availability and network connectivity, then retry. The business API was not called.", agentErr.Envelope().Recovery.Hint)
+		require.Equal(t, telemetry.LocalErrorCredentialFetchFailed, codedLocalErrorCode(got))
+	}
 }
 
 func TestNormalizeAgentErrorQueryFilter(t *testing.T) {

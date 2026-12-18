@@ -15,13 +15,14 @@ package config
 
 import (
 	"fmt"
-	"os"
 
 	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
 	util "github.com/alibabacloud-go/tea-utils/v2/service"
 	"github.com/alibabacloud-go/tea/tea"
 	"github.com/aliyun/aliyun-cli/v3/cli"
 )
+
+var newHelloClient = openapi.NewClient
 
 func doHello(ctx *cli.Context, profile *Profile) (err error) {
 	profile.OverwriteWithFlags(ctx)
@@ -35,7 +36,7 @@ func doHello(ctx *cli.Context, profile *Profile) (err error) {
 	}
 
 	config.Endpoint = tea.String(resolveSTSEndpoint(profile))
-	client, err := openapi.NewClient(config)
+	client, err := newHelloClient(config)
 	if err != nil {
 		return
 	}
@@ -62,12 +63,7 @@ func doHello(ctx *cli.Context, profile *Profile) (err error) {
 	runtime := &util.RuntimeOptions{}
 	request := &openapi.OpenApiRequest{}
 
-	ua := "Aliyun-CLI/" + cli.GetVersion()
-	if vendorEnv, ok := os.LookupEnv("ALIBABA_CLOUD_VENDOR"); ok {
-		ua += " vendor/" + vendorEnv
-	}
-
-	client.UserAgent = tea.String(ua)
+	client.UserAgent = tea.String(buildHelloUserAgent(ctx, profile))
 	_, err = client.CallApi(params, request, runtime)
 	return
 }

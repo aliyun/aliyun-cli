@@ -35,7 +35,7 @@ func NewConfigureListCommand() *cli.Command {
 func doConfigureList(ctx *cli.Context) error {
 	conf, err := hookLoadConfigurationWithContext(LoadConfigurationWithContext)(ctx)
 	if err != nil {
-		return fmt.Errorf("load configure failed: %v", err)
+		return fmt.Errorf("load configure failed: %w", err)
 	}
 	tw := tabwriter.NewWriter(ctx.Stdout(), 8, 0, 1, ' ', 0)
 	fmt.Fprint(tw, "Profile\t| Credential \t| Valid\t| Region\t| Language\n")

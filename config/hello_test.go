@@ -15,17 +15,19 @@ package config
 
 import (
 	"bytes"
-	"os"
+	"errors"
 	"strings"
 	"testing"
 
+	openapi "github.com/alibabacloud-go/darabonba-openapi/v2/client"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
 )
 
 func TestDoHello(t *testing.T) {
-	os.Setenv("ALIBABA_CLOUD_VENDOR", "cli_test_VendorTest")
+	isolateHelloUA(t)
+	t.Setenv("ALIBABA_CLOUD_VENDOR", "cli_test_VendorTest")
 
 	w := new(bytes.Buffer)
 	stderr := new(bytes.Buffer)
@@ -45,7 +47,12 @@ func TestDoHello(t *testing.T) {
 	assert.Equal(t, exw, w.String())
 
 	w.Reset()
-	os.Setenv("DEBUG", "sdk")
+	t.Setenv("DEBUG", "sdk")
+	oldNewClient := newHelloClient
+	t.Cleanup(func() { newHelloClient = oldNewClient })
+	newHelloClient = func(*openapi.Config) (*openapi.Client, error) {
+		return nil, errors.New("stub client error")
+	}
 	profile.AccessKeyId = "AccessKeyId"
 	profile.AccessKeySecret = "AccessKeySecret"
 	profile.RegionId = "cn-hangzhou"

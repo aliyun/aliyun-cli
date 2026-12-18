@@ -761,6 +761,19 @@ func credentialSTSEndpoint(t *testing.T, cred credentialsv2.Credential) string {
 		t.Fatal("credential must be a non-nil pointer")
 	}
 	rv = rv.Elem()
+	for {
+		if innerField := rv.FieldByName("inner"); innerField.IsValid() {
+			rv = innerField
+			for rv.Kind() == reflect.Ptr || rv.Kind() == reflect.Interface {
+				if rv.IsNil() {
+					t.Fatal("credential provider is nil")
+				}
+				rv = rv.Elem()
+			}
+			continue
+		}
+		break
+	}
 	providerField := rv.FieldByName("provider")
 	if !providerField.IsValid() {
 		providerField = rv

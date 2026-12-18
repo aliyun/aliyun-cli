@@ -2,6 +2,19 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.7.0
+
+- Fixed argument parsing so that an unknown option appearing after a complete JSON object or array parameter is reported as `unknown flag` with the actual flag name and known-flag guidance, instead of a JSON trailing-content error. Valid JSON, known options following the value, and genuinely malformed JSON keep their previous behavior.
+- Refined local error classification for profile configuration and credential resolution failures: structured local error codes now distinguish configuration read/parse, profile, auth-mode/auth-field, and credential-fetch failures, and credential-service failures no longer carry nested API error codes or HTTP status codes in telemetry. In AI mode, credential-service and auth-field failures return a single structured JSON envelope with an actionable recovery hint.
+- Added system-version fields to host telemetry: macOS full product version (`osVersion`), Windows major/minor version with build number and product type (`osVersion`, `osBuild`, `osProductType`), and the Linux kernel major/minor version (`linuxKernelVersion`). Values that cannot be obtained are omitted.
+- Unified User-Agent reporting for `aliyun configure` background verification requests with the host User-Agent format.
+- Upgraded `github.com/klauspost/compress` to v1.20.2 to fix a Zstd decompression panic/denial-of-service issue (GO-2026-6865).
+- Bundled OpenAPI metadata remains at official snapshot `97ca5791ab47ca34587eb2e1957186741b2b733e`, the same baseline published with v3.6.8; v3.7.0 introduces no additional API additions, removals, or migrations.
+
+#### API changes
+
+No API changes relative to v3.6.8 (`97ca5791ab47ca34587eb2e1957186741b2b733e`). The API changes delivered with this metadata snapshot are recorded in the v3.6.8 section below.
+
 ### v3.6.8
 
 10 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/aeefa2238d97887bc998f6f446633e61ac87eeef...97ca5791ab47ca34587eb2e1957186741b2b733e)

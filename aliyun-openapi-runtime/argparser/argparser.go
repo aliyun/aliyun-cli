@@ -136,12 +136,13 @@ func ParseWithOptions(params []meta.Parameter, args []string, opts ParseOptions)
 			}
 		}
 
-		// A complete JSON array in one token terminates an array occurrence.
-		// Other composites consume through the next registered flag as before.
+		// A complete JSON value in one token terminates a composite occurrence;
+		// the remaining argv returns to this loop so known and unknown options are
+		// handled uniformly. Split-token composites consume through the next flag.
 		var occ []string
 		if hasInline {
 			occ = []string{inlineVal}
-		} else if p.Type == meta.TypeArray && i < len(args) && isCompleteJSONArray(args[i]) {
+		} else if i < len(args) && isCompleteParameterJSON(p, args[i]) {
 			occ = args[i : i+1]
 			i++
 		} else if p.IsComposite() {
@@ -475,9 +476,35 @@ func tryFlagJSON(tokens []string) (value any, recognized bool, err error) {
 	return v, true, nil
 }
 
-func isCompleteJSONArray(token string) bool {
+// isCompleteParameterJSON reports whether token alone is a complete JSON value
+// for p, so consuming it must stop at the argv boundary instead of absorbing
+// following option tokens. Object/map parameters take a "{...}" object, arrays
+// keep their existing "[...]" bulk form, and arrays of composite elements also
+// take one "{...}" element object.
+func isCompleteParameterJSON(p *meta.Parameter, token string) bool {
+	if !p.IsComposite() {
+		return false
+	}
 	s := stripOuterQuotes(strings.TrimSpace(token))
-	return strings.HasPrefix(s, "[") && json.Valid([]byte(s))
+	if !json.Valid([]byte(s)) {
+		return false
+	}
+	switch p.Type {
+	case meta.TypeObject, meta.TypeMap:
+		return strings.HasPrefix(s, "{")
+	case meta.TypeArray:
+		if strings.HasPrefix(s, "[") {
+			return true
+		}
+		if p.ItemType == nil || !strings.HasPrefix(s, "{") {
+			return false
+		}
+		switch p.ItemType.Type {
+		case meta.TypeObject, meta.TypeMap, meta.TypeAny:
+			return true
+		}
+	}
+	return false
 }
 
 // resolveNames recursively validates the keys of a decoded JSON value against the parameter schema.

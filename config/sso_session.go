@@ -98,18 +98,21 @@ func ssoSessionPath(ctx *cli.Context, name string) string {
 
 func loadSSOSession(ctx *cli.Context, name string) (*SSOSession, error) {
 	if err := validateSSOSessionName(name); err != nil {
-		return nil, err
+		return nil, withCode(codeAuthFieldInvalid, err)
 	}
 	b, err := os.ReadFile(ssoSessionPath(ctx, name))
 	if os.IsNotExist(err) {
-		return nil, fmt.Errorf("SSO session %q does not exist; configure it with `aliyun configure sso set --sso-session %s`", name, name)
+		return nil, withCode(codeProfileNotConfigured, fmt.Errorf("SSO session %q does not exist; configure it with `aliyun configure sso set --sso-session %s`", name, name))
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read SSO session %q: %w", name, err)
+		return nil, withCode(codeConfigReadFailed, fmt.Errorf("read SSO session %q: %w", name, err))
 	}
 	var session SSOSession
-	if json.Unmarshal(b, &session) != nil || session.Name != name || session.SignInURL == "" {
-		return nil, fmt.Errorf("invalid SSO session %q", name)
+	if json.Unmarshal(b, &session) != nil {
+		return nil, withCode(codeConfigParseFailed, fmt.Errorf("invalid SSO session %q", name))
+	}
+	if session.Name != name || session.SignInURL == "" {
+		return nil, withCode(codeAuthFieldInvalid, fmt.Errorf("invalid SSO session %q", name))
 	}
 	return &session, nil
 }

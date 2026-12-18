@@ -18,6 +18,7 @@ import (
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/config"
+	"github.com/aliyun/aliyun-cli/v3/sysconfig/telemetry"
 )
 
 func writeExecutable(t *testing.T, path string, content string) {
@@ -397,6 +398,42 @@ func TestBuildExecEnvRemovesStaleAgentBaySessionTokenForAKProfile(t *testing.T) 
 	envMap := envSliceToMap(env)
 	if _, ok := envMap["AGENTBAY_ACCESS_KEY_SESSION_TOKEN"]; ok {
 		t.Fatalf("stale AGENTBAY_ACCESS_KEY_SESSION_TOKEN should be removed for AK profile")
+	}
+}
+
+func TestBuildExecEnvCodesDeferredOIDCFetchFailure(t *testing.T) {
+	t.Setenv("ALIBABA_CLOUD_OIDC_TOKEN", "")
+	t.Setenv("ALIBABA_CLOUD_ENDPOINT_SUFFIX", "")
+	origLoadProfile := loadAgentBayProfileFunc
+	t.Cleanup(func() { loadAgentBayProfileFunc = origLoadProfile })
+	absent := filepath.Join(t.TempDir(), "absent-oidc-token")
+	loadAgentBayProfileFunc = func(ctx *cli.Context) (config.Profile, error) {
+		return config.Profile{
+			Name:            "oidc",
+			Mode:            config.OIDC,
+			RegionId:        "cn-hangzhou",
+			OIDCProviderARN: "acs:ram::1234567890:oidc-provider/test",
+			OIDCTokenFile:   absent,
+			RamRoleArn:      "acs:ram::1234567890:role/test",
+			RoleSessionName: "session",
+			ExpiredSeconds:  3600,
+		}, nil
+	}
+	ctx, _, _ := newOriginCtx()
+	c := NewContext(ctx)
+	_, err := c.BuildExecEnv(agentBayCLIOptions{})
+	if err == nil {
+		t.Fatal("expected deferred OIDC token file error")
+	}
+	if !strings.Contains(err.Error(), absent) {
+		t.Fatalf("error text should keep the original token file failure, got %v", err)
+	}
+	event, buildErr := telemetry.BuildEvent(telemetry.BuildInput{Err: err})
+	if buildErr != nil {
+		t.Fatalf("BuildEvent: %v", buildErr)
+	}
+	if event.Result != "Failure" || event.LocalErrorCode != telemetry.LocalErrorCredentialFetchFailed {
+		t.Fatalf("unexpected telemetry classification: result=%s code=%s", event.Result, event.LocalErrorCode)
 	}
 }
 

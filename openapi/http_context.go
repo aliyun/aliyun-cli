@@ -176,6 +176,27 @@ func GetOpenapiClient(cp *config.Profile, ctx *cli.Context, product *meta.Produc
 	return client, err
 }
 
+// initClientError marks a client-initialization failure at the v1/camel
+// HttpContext boundary. It preserves the original message and unwrap chain for
+// telemetry and transport sanitization, while letting the error normalizer keep
+// this boundary's plain text output instead of the OAuth re-authentication
+// envelope used by already-JSON OAuth paths.
+type initClientError struct {
+	cause error
+}
+
+func newInitClientError(cause error) *initClientError {
+	return &initClientError{cause: cause}
+}
+
+func (e *initClientError) Error() string {
+	return "init openapi client failed, " + e.cause.Error()
+}
+
+func (e *initClientError) Unwrap() error {
+	return e.cause
+}
+
 func openapiThrottlingRetryConfig(ctx *cli.Context) *throttlingretry.Config {
 	cfg, err := throttlingretry.LoadEffective(config.GetConfigDir(ctx))
 	if err != nil {
@@ -353,7 +374,7 @@ func (a *HttpContext) Init(ctx *cli.Context, product *meta.Product) error {
 
 	a.openapiClient, err = GetOpenapiClient(a.profile, ctx, product)
 	if err != nil {
-		return fmt.Errorf("init openapi client failed, %s", err)
+		return newInitClientError(err)
 	}
 	// GetOpenapiClient resolves credentials, so read the endpoint provenance
 	// after it: an External provider may have supplied the endpoint this

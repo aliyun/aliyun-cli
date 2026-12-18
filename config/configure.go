@@ -426,18 +426,27 @@ func configureOAuthWithFlow(w io.Writer, cp *Profile, flow func(io.Writer, *Prof
 	return nil
 }
 
+// oauthSiteTypeReasonCode separates a missing site type from an invalid one
+// while the human-readable message stays the same.
+func oauthSiteTypeReasonCode(siteType string) string {
+	if strings.TrimSpace(siteType) == "" {
+		return codeAuthFieldMissing
+	}
+	return codeAuthFieldInvalid
+}
+
 // exchange tmp ak from oauth token
 func exchangeFromOAuth(w io.Writer, cp *Profile) error {
 	oauthSiteType := cp.OAuthSiteType
 	if oauthSiteType != "CN" && oauthSiteType != "INTL" {
-		return fmt.Errorf("invalid OAuth site type: %s, only support CN or INTL", oauthSiteType)
+		return withCode(oauthSiteTypeReasonCode(oauthSiteType), fmt.Errorf("invalid OAuth site type: %s, only support CN or INTL", oauthSiteType))
 	}
 	// 检查 refresh token 是否过期
 	refreshToken := cp.OAuthRefreshToken
 	accessTokenExpire := cp.OAuthAccessTokenExpire
 	if accessTokenExpire == 0 || accessTokenExpire < util.GetCurrentUnixTime() {
 		if refreshToken == "" {
-			return fmt.Errorf("both access token and refresh token are empty, please re-authenticate, cmd: %s", buildReLoginOauthCommand(cp))
+			return withCode(codeProfileNotConfigured, fmt.Errorf("both access token and refresh token are empty, please re-authenticate, cmd: %s", buildReLoginOauthCommand(cp)))
 		}
 		// refresh token
 		err := oauthTryRefreshOauthToken(w, cp)
@@ -449,7 +458,7 @@ func exchangeFromOAuth(w io.Writer, cp *Profile) error {
 	exchangeUrl := fmt.Sprintf("%s/v1/exchange", baseUrl)
 	accessToken := cp.OAuthAccessToken
 	if accessToken == "" {
-		return fmt.Errorf("access token is empty, please re-authenticate, cmd: %s", buildReLoginOauthCommand(cp))
+		return withCode(codeProfileNotConfigured, fmt.Errorf("access token is empty, please re-authenticate, cmd: %s", buildReLoginOauthCommand(cp)))
 	}
 
 	// 构造请求
@@ -581,11 +590,11 @@ func buildReLoginOauthCommand(cp *Profile) string {
 func tryRefreshOauthToken(w io.Writer, cp *Profile) error {
 	refreshToken := cp.OAuthRefreshToken
 	if refreshToken == "" {
-		return fmt.Errorf("refresh token is empty, please re-authenticate, cmd: %s", buildReLoginOauthCommand(cp))
+		return withCode(codeProfileNotConfigured, fmt.Errorf("refresh token is empty, please re-authenticate, cmd: %s", buildReLoginOauthCommand(cp)))
 	}
 	currentOauthSiteType := cp.OAuthSiteType
 	if currentOauthSiteType != "CN" && currentOauthSiteType != "INTL" {
-		return fmt.Errorf("invalid OAuth site type: %s, only support CN or INTL", currentOauthSiteType)
+		return withCode(oauthSiteTypeReasonCode(currentOauthSiteType), fmt.Errorf("invalid OAuth site type: %s, only support CN or INTL", currentOauthSiteType))
 	}
 	oauthClientId := oauthClientMap[cp.OAuthSiteType]
 	oauthBaseUrl := oauthBaseUrlMap[cp.OAuthSiteType]
