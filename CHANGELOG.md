@@ -2,6 +2,14 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.6.8
+
+10 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/aeefa2238d97887bc998f6f446633e61ac87eeef...97ca5791ab47ca34587eb2e1957186741b2b733e)
+
+Check whether these API removals affect your scripts.
+
+- Dyvmsapi (`2017-05-25`) — `DegradeVideoFile`, `GetCallMediaType`, `GetTemporaryFileUrl`, `PauseVideoFile`, `PlayVideoFile`, `QueryVideoPlayProgress`, `ResumeVideoFile`, `UpgradeVideoFile`.
+
 ### v3.6.7
 
 19 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/8bf66d26550db93f246074b900baeab4a8fa83de...aeefa2238d97887bc998f6f446633e61ac87eeef)
