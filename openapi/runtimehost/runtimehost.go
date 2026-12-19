@@ -324,7 +324,11 @@ func (h *cliHost) Credential() (credentialsv2.Credential, error) {
 	if h.loadErr != nil {
 		return nil, h.loadErr
 	}
-	return h.profile.GetCredential(h.ctx, nil)
+	credential, err := h.profile.GetCredential(h.ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return credential, nil
 }
 
 // sharedEngine is the process-wide engine, built once. The top-level product router dispatches through it and resolves only the requested product.

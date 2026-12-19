@@ -252,6 +252,10 @@ func newUploadEvent(event Event) uploadEvent {
 	addAttribute(attributes, "linuxDistroName", event.LinuxDistroName)
 	addAttribute(attributes, "linuxDistroId", event.LinuxDistroID)
 	addAttribute(attributes, "linuxDistroVersion", event.LinuxDistroVersion)
+	addAttribute(attributes, "osVersion", event.OSVersion)
+	addAttribute(attributes, "osBuild", event.OSBuild)
+	addAttribute(attributes, "osProductType", event.OSProductType)
+	addAttribute(attributes, "linuxKernelVersion", event.LinuxKernelVersion)
 	if len(event.EnvironmentNames) > 0 {
 		attributes["environmentVariableNames"] = event.EnvironmentNames
 	}

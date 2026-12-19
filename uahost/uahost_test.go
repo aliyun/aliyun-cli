@@ -25,6 +25,7 @@ import (
 
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/aliyun/aliyun-cli/v3/config"
+	"github.com/aliyun/aliyun-cli/v3/internal/uaenv"
 	"github.com/aliyun/aliyun-cli/v3/meta"
 	"github.com/aliyun/aliyun-cli/v3/sysconfig"
 	"github.com/stretchr/testify/assert"
@@ -33,8 +34,13 @@ import (
 
 func isolateUA(t *testing.T) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOMEDRIVE", "")
+	t.Setenv("HOMEPATH", "")
 	t.Setenv(sysconfig.EnvUserAgent, "")
+	t.Setenv(uaenv.LegacyEnvUserAgent, "")
 	t.Setenv("ALIBABA_CLOUD_VENDOR", "")
 	t.Setenv("ALIBABA_CLOUD_CLI_AI_MODE", "false")
 	for _, env := range []string{
@@ -67,8 +73,8 @@ func newConfigContext(t *testing.T) *cli.Context {
 
 func withSDKBuildInfo(t *testing.T) {
 	t.Helper()
-	old := readBuildInfo
-	readBuildInfo = func() (*debug.BuildInfo, bool) {
+	old := uaenv.ReadBuildInfo
+	uaenv.ReadBuildInfo = func() (*debug.BuildInfo, bool) {
 		return &debug.BuildInfo{
 			GoVersion: "go1.26.11",
 			Deps: []*debug.Module{{
@@ -77,7 +83,7 @@ func withSDKBuildInfo(t *testing.T) {
 			}},
 		}, true
 	}
-	t.Cleanup(func() { readBuildInfo = old })
+	t.Cleanup(func() { uaenv.ReadBuildInfo = old })
 }
 
 func TestBuildBlockRouteAndFields(t *testing.T) {
@@ -499,9 +505,9 @@ func TestPluginContextJSON(t *testing.T) {
 
 func withBuildInfo(t *testing.T, info *debug.BuildInfo) {
 	t.Helper()
-	old := readBuildInfo
-	readBuildInfo = func() (*debug.BuildInfo, bool) { return info, true }
-	t.Cleanup(func() { readBuildInfo = old })
+	old := uaenv.ReadBuildInfo
+	uaenv.ReadBuildInfo = func() (*debug.BuildInfo, bool) { return info, true }
+	t.Cleanup(func() { uaenv.ReadBuildInfo = old })
 }
 
 func TestBuildIdentityUsesReplacedSDKRelease(t *testing.T) {
@@ -539,90 +545,6 @@ func TestBuildIdentityLocalReplaceReportsUnknown(t *testing.T) {
 	assert.NotContains(t, block, "d=openapi-core")
 	assert.NotContains(t, block, "v2.2.2")
 	assert.Contains(t, block, "sg=u")
-}
-
-func TestBuildIdentityResolvesReplacementGraphs(t *testing.T) {
-	const (
-		v2Path   = "github.com/alibabacloud-go/darabonba-openapi/v2"
-		noV2Path = "github.com/alibabacloud-go/darabonba-openapi"
-	)
-	cases := []struct {
-		name    string
-		info    *debug.BuildInfo
-		ok      bool
-		wantSDK string
-		wantSG  string
-	}{
-		{name: "build info unavailable", ok: false, wantSG: "u"},
-		{
-			name: "nil dependency skipped",
-			info: &debug.BuildInfo{GoVersion: "go1.26.11", Deps: []*debug.Module{nil}},
-			ok:   true, wantSG: "u",
-		},
-		{
-			name: "module without /v2 is not SDK V1",
-			info: &debug.BuildInfo{
-				GoVersion: "go1.26.11",
-				Deps: []*debug.Module{{
-					Path: noV2Path, Version: "v1.3.0",
-					Replace: &debug.Module{Path: noV2Path, Version: "v1.3.5"},
-				}},
-			},
-			ok: true, wantSDK: "", wantSG: "u",
-		},
-		{
-			name: "v2 module wins over module without /v2",
-			info: &debug.BuildInfo{
-				GoVersion: "go1.26.11",
-				Deps: []*debug.Module{
-					{Path: noV2Path, Version: "v1.3.0"},
-					{Path: v2Path, Version: "v2.2.2", Replace: &debug.Module{Path: v2Path, Version: "v2.2.4"}},
-				},
-			},
-			ok: true, wantSDK: "openapi-core@2.2.4", wantSG: "2",
-		},
-		{
-			name: "main module is v2 with replacement",
-			info: &debug.BuildInfo{
-				GoVersion: "go1.26.11",
-				Main: debug.Module{
-					Path: v2Path, Version: "v2.0.1",
-					Replace: &debug.Module{Path: v2Path, Version: "v2.2.4"},
-				},
-			},
-			ok: true, wantSDK: "openapi-core@2.2.4", wantSG: "2",
-		},
-		{
-			name: "main module is v2 local replace",
-			info: &debug.BuildInfo{
-				GoVersion: "go1.26.11",
-				Main: debug.Module{
-					Path: v2Path, Version: "v2.0.1",
-					Replace: &debug.Module{Path: "../local-sdk"},
-				},
-			},
-			ok: true, wantSG: "u",
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			old := readBuildInfo
-			readBuildInfo = func() (*debug.BuildInfo, bool) { return c.info, c.ok }
-			t.Cleanup(func() { readBuildInfo = old })
-			_, sdk, sg := buildIdentity()
-			assert.Equal(t, c.wantSDK, sdk)
-			assert.Equal(t, c.wantSG, sg)
-		})
-	}
-	sdk, ok := moduleRelease(nil)
-	assert.False(t, ok)
-	assert.Empty(t, sdk)
-}
-
-func TestSDKDisplay(t *testing.T) {
-	assert.Equal(t, "openapi-core@2.2.4", sdkDisplay("github.com/alibabacloud-go/darabonba-openapi/v2@v2.2.4"))
-	assert.Equal(t, "openapi-core@1.0.2", sdkDisplay("example.com/fork@v1.0.2"))
-	assert.Equal(t, "openapi-core", sdkDisplay("no-release"))
 }
 
 func TestBuildBlockOmitSDKIdentity(t *testing.T) {
@@ -714,14 +636,14 @@ func TestPluginContextJSONTruncatesEachCustomerInput(t *testing.T) {
 
 func TestCustomTextLegacyAliasFallback(t *testing.T) {
 	t.Setenv(sysconfig.EnvUserAgent, "")
-	t.Setenv(legacyEnvUserAgent, "legacy/blue")
+	t.Setenv(uaenv.LegacyEnvUserAgent, "legacy/blue")
 	assert.Equal(t, "legacy/blue", customText(nil, nil),
 		"ALIYUN_USER_AGENT remains a fallback alias for the 1.0.0 custom block")
 }
 
 func TestCustomTextCurrentAndLegacyEnvAreBothKept(t *testing.T) {
 	t.Setenv(sysconfig.EnvUserAgent, "team/blue")
-	t.Setenv(legacyEnvUserAgent, "legacy/blue")
+	t.Setenv(uaenv.LegacyEnvUserAgent, "legacy/blue")
 	assert.Equal(t, "team/blue legacy/blue", customText(nil, nil))
 }
 

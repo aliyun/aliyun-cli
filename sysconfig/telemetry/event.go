@@ -49,6 +49,19 @@ const (
 	LocalErrorQueryFilter              = "QUERY_FILTER_ERROR"
 	LocalErrorEndpointNotResolved      = "ENDPOINT_NOT_RESOLVED"
 	LocalErrorOther                    = "OTHER_LOCAL_ERROR"
+
+	// Profile loading, auth configuration validation and credential fetching.
+	// The codes are split into two groups by classifyResult: a confirmed local
+	// (user) fault versus a credential-provider failure that is not the user's
+	// fault.
+	LocalErrorConfigReadFailed      = "CONFIG_READ_FAILED"
+	LocalErrorConfigParseFailed     = "CONFIG_PARSE_FAILED"
+	LocalErrorProfileNotFound       = "PROFILE_NOT_FOUND"
+	LocalErrorProfileNotConfigured  = "PROFILE_NOT_CONFIGURED"
+	LocalErrorAuthModeInvalid       = "AUTH_MODE_INVALID"
+	LocalErrorAuthFieldMissing      = "AUTH_FIELD_MISSING"
+	LocalErrorAuthFieldInvalid      = "AUTH_FIELD_INVALID"
+	LocalErrorCredentialFetchFailed = "CREDENTIAL_FETCH_FAILED"
 )
 
 var safeAPIErrorCodePattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -73,6 +86,10 @@ type Event struct {
 	OS                    string                 `json:"os"`
 	Arch                  string                 `json:"arch"`
 	GoVersion             string                 `json:"go_version"`
+	OSVersion             string                 `json:"os_version,omitempty"`
+	OSBuild               string                 `json:"os_build,omitempty"`
+	OSProductType         string                 `json:"os_product_type,omitempty"`
+	LinuxKernelVersion    string                 `json:"linux_kernel_version,omitempty"`
 	LinuxDistroName       string                 `json:"linux_distro_name,omitempty"`
 	LinuxDistroID         string                 `json:"linux_distro_id,omitempty"`
 	LinuxDistroVersion    string                 `json:"linux_distro_version,omitempty"`
@@ -126,7 +143,15 @@ func normalizedLocalErrorCode(err error) string {
 			LocalErrorInvalidHeader,
 			LocalErrorInvalidBodyFile,
 			LocalErrorQueryFilter,
-			LocalErrorEndpointNotResolved:
+			LocalErrorEndpointNotResolved,
+			LocalErrorConfigReadFailed,
+			LocalErrorConfigParseFailed,
+			LocalErrorProfileNotFound,
+			LocalErrorProfileNotConfigured,
+			LocalErrorAuthModeInvalid,
+			LocalErrorAuthFieldMissing,
+			LocalErrorAuthFieldInvalid,
+			LocalErrorCredentialFetchFailed:
 			return code
 		}
 	}
@@ -134,6 +159,35 @@ func normalizedLocalErrorCode(err error) string {
 		return LocalErrorOther
 	}
 	return ""
+}
+
+// userFaultLocalErrorCodes are the reason codes that classify as UserFault.
+// A credential-provider fetch failure (network, remote service, or otherwise
+// unattributable) is intentionally absent: it stays Failure.
+var userFaultLocalErrorCodes = map[string]struct{}{
+	LocalErrorInvalidCommand:           {},
+	LocalErrorInvalidFlag:              {},
+	LocalErrorMissingRequiredParameter: {},
+	LocalErrorInvalidArgument:          {},
+	LocalErrorInvalidOptionCombination: {},
+	LocalErrorHelpOption:               {},
+	LocalErrorInvalidHeader:            {},
+	LocalErrorInvalidBodyFile:          {},
+	LocalErrorQueryFilter:              {},
+	LocalErrorEndpointNotResolved:      {},
+	LocalErrorOther:                    {},
+	LocalErrorConfigReadFailed:         {},
+	LocalErrorConfigParseFailed:        {},
+	LocalErrorProfileNotFound:          {},
+	LocalErrorProfileNotConfigured:     {},
+	LocalErrorAuthModeInvalid:          {},
+	LocalErrorAuthFieldMissing:         {},
+	LocalErrorAuthFieldInvalid:         {},
+}
+
+func isUserFaultLocalErrorCode(code string) bool {
+	_, ok := userFaultLocalErrorCodes[code]
+	return ok
 }
 
 func apiErrorDetails(err error) (string, int) {
@@ -192,7 +246,7 @@ func classifyResult(err error, exitCode *int) string {
 	if exitCode != nil && *exitCode != 0 {
 		return "Failure"
 	}
-	if normalizedLocalErrorCode(err) != "" {
+	if code := normalizedLocalErrorCode(err); isUserFaultLocalErrorCode(code) {
 		return "UserFault"
 	}
 	return "Failure"
@@ -223,7 +277,13 @@ func BuildEvent(in BuildInput) (Event, error) {
 		eventType = EventTypePluginManagementCompleted
 	}
 	localErrorCode := normalizedLocalErrorCode(in.Err)
-	apiErrorCode, httpStatusCode := apiErrorDetails(in.Err)
+	// A credential-provider failure is not an API failure: never let a nested
+	// provider response leak into api_error_code / http_status_code.
+	apiErrorCode, httpStatusCode := "", 0
+	if localErrorCode != LocalErrorCredentialFetchFailed {
+		apiErrorCode, httpStatusCode = apiErrorDetails(in.Err)
+	}
+	osInfo := detectOSVersionInfo()
 	linuxDistroName, linuxDistroID, linuxDistroVersion := detectLinuxDistro()
 
 	return Event{
@@ -246,6 +306,10 @@ func BuildEvent(in BuildInput) (Event, error) {
 		OS:                    runtime.GOOS,
 		Arch:                  runtime.GOARCH,
 		GoVersion:             runtime.Version(),
+		OSVersion:             osInfo.osVersion,
+		OSBuild:               osInfo.osBuild,
+		OSProductType:         osInfo.osProductType,
+		LinuxKernelVersion:    osInfo.linuxKernelVersion,
 		LinuxDistroName:       linuxDistroName,
 		LinuxDistroID:         linuxDistroID,
 		LinuxDistroVersion:    linuxDistroVersion,

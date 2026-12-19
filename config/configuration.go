@@ -103,7 +103,7 @@ func LoadProfile(path string, name string) (Profile, error) {
 	var p Profile
 	config, err := hookLoadOrCreateConfiguration(LoadOrCreateConfiguration)(path)
 	if err != nil {
-		return p, fmt.Errorf("init config failed %v; repair or remove the file, then run 'aliyun configure'", err)
+		return p, fmt.Errorf("init config failed %w; repair or remove the file, then run 'aliyun configure'", err)
 	}
 	if name == "" {
 		name = config.CurrentProfile
@@ -135,7 +135,7 @@ func profileNames(conf *Configuration) string {
 }
 
 func newUnknownProfileError(name, path string, conf *Configuration) error {
-	return fmt.Errorf("unknown profile %s: not found in config file '%s' (available profiles: %s); run 'aliyun configure switch <name>' to select an existing profile or 'aliyun configure' to create it", name, path, profileNames(conf))
+	return withCode(codeProfileNotFound, fmt.Errorf("unknown profile %s: not found in config file '%s' (available profiles: %s); run 'aliyun configure switch <name>' to select an existing profile or 'aliyun configure' to create it", name, path, profileNames(conf)))
 }
 
 func getConfigurePath(ctx *cli.Context) (currentPath string) {
@@ -241,13 +241,13 @@ func LoadOrCreateConfiguration(path string) (conf *Configuration, err error) {
 
 	bytes, err := os.ReadFile(path)
 	if err != nil {
-		err = fmt.Errorf("reading config from '%s' failed %v", path, err)
+		err = withCode(codeConfigReadFailed, fmt.Errorf("reading config from '%s' failed %v", path, err))
 		return
 	}
 
 	conf, err = NewConfigFromBytes(bytes)
 	if err != nil {
-		err = fmt.Errorf("parsing config file '%s' failed: %w", path, err)
+		err = withCode(codeConfigParseFailed, fmt.Errorf("parsing config file '%s' failed: %w", path, err))
 	}
 	return
 }
@@ -255,13 +255,13 @@ func LoadOrCreateConfiguration(path string) (conf *Configuration, err error) {
 func LoadConfigurationFromFile(filePath string) (conf *Configuration, err error) {
 	bytes, err := os.ReadFile(filePath)
 	if err != nil {
-		err = fmt.Errorf("reading config from '%s' failed %v", filePath, err)
+		err = withCode(codeConfigReadFailed, fmt.Errorf("reading config from '%s' failed %v", filePath, err))
 		return nil, err
 	}
 
 	conf, err = NewConfigFromBytes(bytes)
 	if err != nil {
-		err = fmt.Errorf("parsing config file '%s' failed: %w", filePath, err)
+		err = withCode(codeConfigParseFailed, fmt.Errorf("parsing config file '%s' failed: %w", filePath, err))
 	}
 	return
 }
@@ -271,7 +271,7 @@ func LoadConfigurationWithContext(ctx *cli.Context) (conf *Configuration, err er
 	if customPath, ok := ConfigurePathFlag(ctx.Flags()).GetValue(); ok {
 		if _, err := hookFileStat(os.Stat)(customPath); os.IsNotExist(err) {
 			// invalid config path from user input should be blocked
-			return nil, fmt.Errorf("config path input does not exist: %s", customPath)
+			return nil, withCode(codeConfigReadFailed, fmt.Errorf("config path input does not exist: %s", customPath))
 		}
 		confPath = customPath
 	}

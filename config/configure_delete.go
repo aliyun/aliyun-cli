@@ -40,7 +40,7 @@ func NewConfigureDeleteCommand() *cli.Command {
 func doConfigureDelete(ctx *cli.Context, profileName string) error {
 	conf, err := hookLoadConfigurationWithContext(LoadConfigurationWithContext)(ctx)
 	if err != nil {
-		return fmt.Errorf("ERROR: load configure failed: %v", err)
+		return fmt.Errorf("ERROR: load configure failed: %w", err)
 	}
 	deleted := false
 	r := make([]Profile, 0)

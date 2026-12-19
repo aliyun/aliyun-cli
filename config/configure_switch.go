@@ -37,7 +37,7 @@ func NewConfigureSwitchCommand() *cli.Command {
 func doConfigureSwitch(ctx *cli.Context) error {
 	config, err := hookLoadConfigurationWithContext(LoadConfigurationWithContext)(ctx)
 	if err != nil {
-		return fmt.Errorf("load configuration failed %v", err)
+		return fmt.Errorf("load configuration failed %w", err)
 	}
 
 	profileName, ok := ProfileFlag(ctx.Flags()).GetValue()
