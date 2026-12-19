@@ -178,3 +178,11 @@ func TestSplitProcessCommandForOS_UnixEscapes(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "trailing backslash")
 }
+
+func TestSplitProcessCommandForOS_UnixEscapedTrailingSpace(t *testing.T) {
+	got, err := splitProcessCommandForOS("tool arg\\ ", "linux")
+	if err != nil {
+		t.Fatalf("expected escaped trailing space to be preserved: %v", err)
+	}
+	assert.Equal(t, []string{"tool", "arg "}, got)
+}
