@@ -3,7 +3,9 @@
 The Go build, unit tests and smoke tests do not use a cloud identity. The
 separate cloud workflow runs on Linux and macOS in this repository. It uses
 GitHub OIDC to obtain temporary credentials for a dedicated CLI role and checks
-the role and session with GetCallerIdentity before creating resources.
+the role and session with GetCallerIdentity before creating resources. After
+that check passes, the VPC, OSS and proxy steps can each report a result even
+if another service fails. A failed step still fails the job.
 
 ## Provisioning
 
@@ -13,7 +15,7 @@ if any of the four variables is missing.
 | Variable | Value |
 | --- | --- |
 | `CLI_CI_OIDC_PROVIDER_ARN` | RAM provider for GitHub Actions with audience `sts.aliyuncs.com` |
-| `CLI_CI_REGION_ID` | VPC test region |
+| `CLI_CI_REGION_ID` | VPC test region, independent of the OSS region |
 | `CLI_CI_OSS_BUCKET` | Dedicated test bucket in `cn-hangzhou`, without the URI scheme |
 | `CLI_CI_ROLE_ARN` | Dedicated CLI test role ARN |
 
