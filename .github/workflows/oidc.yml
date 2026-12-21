@@ -1,0 +1,86 @@
+name: CLI cloud integration
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  cloud:
+    # Enable branch pushes once the dedicated CLI role is provisioned.
+    # Manual runs also validate missing configuration.
+    if: >-
+      github.repository == 'aliyun/aliyun-cli' &&
+      startsWith(github.ref, 'refs/heads/') && !github.event.deleted &&
+      (github.event_name == 'workflow_dispatch' || vars.CLI_CI_ROLE_ARN != '')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      CLI_CI_ROLE_ARN: ${{ vars.CLI_CI_ROLE_ARN }}
+      CLI_CI_OIDC_PROVIDER_ARN: ${{ vars.CLI_CI_OIDC_PROVIDER_ARN }}
+      CLI_CI_OSS_BUCKET: ${{ vars.CLI_CI_OSS_BUCKET }}
+      REGION_ID: ${{ vars.CLI_CI_REGION_ID }}
+      CLI_CI_SESSION: cli-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.os }}
+      ALIBABA_CLOUD_IGNORE_PROFILE: 'TRUE'
+      ALIBABA_CLOUD_CLI_NO_UPDATE_NOTIFIER: '1'
+      ALIBABA_CLOUD_CLI_TELEMETRY_DISABLE: '1'
+      ALIBABA_CLOUD_CLI_TELEMETRY_LOG_DISABLE: '1'
+    steps:
+      - name: Require dedicated test role, region and bucket
+        run: |
+          test -n "$CLI_CI_OIDC_PROVIDER_ARN"
+          test -n "$CLI_CI_ROLE_ARN"
+          test -n "$REGION_ID"
+          test -n "$CLI_CI_OSS_BUCKET"
+          [[ "$CLI_CI_ROLE_ARN" != *:role/github-action ]]
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build with pinned metadata
+        run: |
+          make build
+          echo "$PWD/out" >> "$GITHUB_PATH"
+      - name: Exchange GitHub OIDC for a short-lived CLI session
+        uses: aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6
+        env:
+          TMPDIR: ${{ runner.temp }}
+        with:
+          oidc-provider-arn: ${{ env.CLI_CI_OIDC_PROVIDER_ARN }}
+          role-to-assume: ${{ env.CLI_CI_ROLE_ARN }}
+          role-session-name: ${{ env.CLI_CI_SESSION }}
+          audience: sts.aliyuncs.com
+      - name: Verify the assumed role before creating resources
+        run: |
+          set -euo pipefail
+          test -n "$ALIBABA_CLOUD_ACCESS_KEY_ID"
+          test -n "$ALIBABA_CLOUD_ACCESS_KEY_SECRET"
+          test -n "$ALIBABA_CLOUD_SECURITY_TOKEN"
+          aliyun sts GetCallerIdentity --region "$REGION_ID" --secure |
+            jq -e --arg role "$CLI_CI_ROLE_ARN" --arg session "$CLI_CI_SESSION" '
+              .IdentityType == "AssumedRoleUser" and
+              (.Arn | sub("^acs:sts::"; "acs:ram::") | ascii_downcase) ==
+              (($role | sub(":role/"; ":assumed-role/")) + "/" + $session | ascii_downcase)
+            ' >/dev/null
+      - name: Create and remove a VPC
+        run: bash integration/vpc_test.sh
+      - name: Verify OSS V4 and object overwrite
+        run: bash integration/oss_test.sh
+      - name: Verify HTTPS proxy failure
+        run: bash integration/https_proxy.sh
+      - name: Remove temporary token
+        if: always()
+        run: rm -f "$RUNNER_TEMP/token"
