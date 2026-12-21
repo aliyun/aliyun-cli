@@ -2,17 +2,17 @@ name: CLI cloud integration
 
 on:
   push:
-    branches: [master, codex/cli-ci-oidc]
+    branches: ['**']
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
   cloud:
-    # Keep manual runs subject to the same restrictions as pushes.
+    environment: CI
     if: >-
       github.repository == 'aliyun/aliyun-cli' && !github.event.deleted &&
-      (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/codex/cli-ci-oidc')
+      startsWith(github.ref, 'refs/heads/')
     strategy:
       fail-fast: false
       matrix:
@@ -23,10 +23,10 @@ jobs:
       contents: read
       id-token: write
     env:
-      CLI_CI_ROLE_ARN: ${{ vars.CLI_CI_ROLE_ARN }}
-      CLI_CI_OIDC_PROVIDER_ARN: ${{ vars.CLI_CI_OIDC_PROVIDER_ARN }}
-      CLI_CI_OSS_BUCKET: ${{ vars.CLI_CI_OSS_BUCKET }}
-      REGION_ID: ${{ vars.CLI_CI_REGION_ID }}
+      CLI_CI_ROLE_ARN: ${{ secrets.CLI_CI_ROLE_ARN }}
+      CLI_CI_OIDC_PROVIDER_ARN: ${{ secrets.CLI_CI_OIDC_PROVIDER_ARN }}
+      CLI_CI_OSS_BUCKET: ${{ secrets.CLI_CI_OSS_BUCKET }}
+      REGION_ID: ${{ secrets.CLI_CI_REGION_ID }}
       CLI_CI_SESSION: cli-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.os }}
       ALIBABA_CLOUD_IGNORE_PROFILE: 'TRUE'
       ALIBABA_CLOUD_CLI_NO_UPDATE_NOTIFIER: '1'

@@ -9,21 +9,24 @@ if another service fails. A failed step still fails the job.
 
 ## Provisioning
 
-Set the following GitHub Actions **repository variables**. The cloud job fails
-if any of the four variables is missing.
+Add these four **Environment secrets** to the existing GitHub Actions
+environment named `CI`. The cloud job fails if any value is missing.
+The job does not read the legacy access key pair or `REGION_ID` secret.
 
-| Variable | Value |
+| Environment secret | Value |
 | --- | --- |
 | `CLI_CI_OIDC_PROVIDER_ARN` | RAM provider for GitHub Actions with audience `sts.aliyuncs.com` |
 | `CLI_CI_REGION_ID` | VPC test region, independent of the OSS region |
 | `CLI_CI_OSS_BUCKET` | Dedicated test bucket in `cn-hangzhou`, without the URI scheme |
 | `CLI_CI_ROLE_ARN` | Dedicated CLI test role ARN |
 
-Restrict trust to the GitHub issuer, the audience above and the exact
-branch subjects for `master` and `codex/cli-ci-oidc` in `aliyun/aliyun-cli`.
-Both push and manual runs are limited to these two branches.
-Any branch allowed by RAM can use the role from its workflows. Use a
-dedicated test account and isolate its VPC resources from production.
+Restrict RAM trust to the GitHub issuer, the audience above and the exact
+subject `repo:aliyun/aliyun-cli:environment:CI`. The workflow runs on pushes
+and manual runs on any upstream branch. It excludes tags, pull requests and
+forks. The environment subject does not encode a branch or event. Any other
+workflow in this repository that can use the `CI` environment and obtain an
+OIDC token can also assume this role. Use a dedicated test account and keep
+the test resources separate from production.
 
 Limit `vpc:CreateVpc` to requests with `acs:RequestTag/cli-ci` set to
 `github-aliyun-cli`. Require the same value for `acs:ResourceTag/cli-ci` on
