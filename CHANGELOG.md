@@ -2,6 +2,14 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.7.1
+
+22 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/97ca5791ab47ca34587eb2e1957186741b2b733e...4caa0f14896cdd7f7857d96e44b9f58c502bc95a)
+
+Check whether these API removals affect your scripts.
+
+- dataphin-public (`2026-11-30`) — `TestFirstAPI`.
+
 ### v3.7.0
 
 - Fixed argument parsing so that an unknown option appearing after a complete JSON object or array parameter is reported as `unknown flag` with the actual flag name and known-flag guidance, instead of a JSON trailing-content error. Valid JSON, known options following the value, and genuinely malformed JSON keep their previous behavior.
