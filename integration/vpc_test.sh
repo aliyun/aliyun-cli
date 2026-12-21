@@ -26,6 +26,7 @@ trap cleanup EXIT
 trap 'exit 1' INT TERM
 
 vpc_id=$(aliyun vpc CreateVpc --VpcName "$CLI_CI_SESSION" --ClientToken "$CLI_CI_SESSION" \
+    --Tag.1.Key cli-ci --Tag.1.Value github-aliyun-cli \
     --region "$REGION_ID" --secure |
     jq -er '.VpcId | strings | select(test("^vpc-[a-zA-Z0-9]+$"))')
 echo "Created $vpc_id in $REGION_ID for $CLI_CI_SESSION"

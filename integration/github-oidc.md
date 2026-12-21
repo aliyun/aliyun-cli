@@ -7,8 +7,8 @@ the role and session with GetCallerIdentity before creating resources.
 
 ## Provisioning
 
-Set the following GitHub Actions **repository variables**. Set the role last
-to enable the next branch push. A manual run validates all four settings.
+Set the following GitHub Actions **repository variables**. The cloud job fails
+if any of the four variables is missing.
 
 | Variable | Value |
 | --- | --- |
@@ -17,13 +17,17 @@ to enable the next branch push. A manual run validates all four settings.
 | `CLI_CI_OSS_BUCKET` | Dedicated test bucket in `cn-hangzhou`, without the URI scheme |
 | `CLI_CI_ROLE_ARN` | Dedicated CLI test role ARN |
 
-Restrict trust to the GitHub issuer, the audience above and the intended
-branch subjects of this repository. The workflow accepts branch pushes and
-manual runs on branches, excluding tag, pull request and fork subjects.
+Restrict trust to the GitHub issuer, the audience above and the exact
+branch subjects for `master` and `codex/cli-ci-oidc` in `aliyun/aliyun-cli`.
+Both push and manual runs are limited to these two branches.
 Any branch allowed by RAM can use the role from its workflows. Use a
 dedicated test account and isolate its VPC resources from production.
 
-The tests create and delete a VPC in the selected region. They list the
+Limit `vpc:CreateVpc` to requests with `acs:RequestTag/cli-ci` set to
+`github-aliyun-cli`. Require the same value for `acs:ResourceTag/cli-ci` on
+`vpc:DeleteVpc`. Scope both actions to VPCs in the selected region.
+
+The tests create and delete a tagged VPC. They list the
 test bucket under `cli-ci/` and write, read, overwrite and delete an object
 under `cli-ci/<session>/` using OSS V4. Session names include the workflow
 run, attempt and runner OS. The HTTPS proxy test uses an unreachable loopback

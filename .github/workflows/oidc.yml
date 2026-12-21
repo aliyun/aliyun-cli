@@ -2,19 +2,17 @@ name: CLI cloud integration
 
 on:
   push:
-    branches: ['**']
+    branches: [master, codex/cli-ci-oidc]
   workflow_dispatch:
 
 permissions: {}
 
 jobs:
   cloud:
-    # Enable branch pushes once the dedicated CLI role is provisioned.
-    # Manual runs also validate missing configuration.
+    # Keep manual runs subject to the same restrictions as pushes.
     if: >-
-      github.repository == 'aliyun/aliyun-cli' &&
-      startsWith(github.ref, 'refs/heads/') && !github.event.deleted &&
-      (github.event_name == 'workflow_dispatch' || vars.CLI_CI_ROLE_ARN != '')
+      github.repository == 'aliyun/aliyun-cli' && !github.event.deleted &&
+      (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/codex/cli-ci-oidc')
     strategy:
       fail-fast: false
       matrix:
