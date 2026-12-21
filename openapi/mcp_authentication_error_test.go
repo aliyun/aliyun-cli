@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -133,6 +136,103 @@ func TestMCPProxyAuthenticationErrorOutput(t *testing.T) {
 					require.Equal(t, 1, calls)
 				} else {
 					require.Zero(t, calls)
+				}
+			})
+		}
+	}
+}
+
+func TestMCPProxyDefaultOAuthCredentialServiceFailure(t *testing.T) {
+	cli.DisableExitCode()
+	t.Cleanup(cli.EnableExitCode)
+	t.Cleanup(func() { cli.SetNoColorOverride(false) })
+	t.Setenv("NO_COLOR", "1")
+	for _, key := range []string{
+		"ALIBABA_CLOUD_IGNORE_PROFILE", "ALIBABACLOUD_IGNORE_PROFILE",
+		"ALIBABA_CLOUD_PROFILE", "ALIBABACLOUD_PROFILE", "ALICLOUD_PROFILE",
+		"ALIBABA_CLOUD_ACCESS_KEY_ID", "ALIBABACLOUD_ACCESS_KEY_ID", "ALICLOUD_ACCESS_KEY_ID", "ACCESS_KEY_ID",
+		"ALIBABA_CLOUD_ACCESS_KEY_SECRET", "ALIBABACLOUD_ACCESS_KEY_SECRET", "ALICLOUD_ACCESS_KEY_SECRET", "ACCESS_KEY_SECRET",
+		"ALIBABA_CLOUD_SECURITY_TOKEN", "ALIBABACLOUD_SECURITY_TOKEN", "ALICLOUD_SECURITY_TOKEN", "SECURITY_TOKEN",
+		"ALIBABA_CLOUD_CREDENTIALS_URI", "ALIBABA_CLOUD_STS_ENDPOINT", "ALIBABA_CLOUD_STS_REGION", "ALIBABA_CLOUD_PROFILE_MODE",
+		"ALIBABA_CLOUD_OIDC_PROVIDER_ARN", "ALIBABACLOUD_OIDC_PROVIDER_ARN",
+		"ALIBABA_CLOUD_OIDC_TOKEN", "ALIBABA_CLOUD_OIDC_TOKEN_FILE", "ALIBABACLOUD_OIDC_TOKEN_FILE",
+		"ALIBABA_CLOUD_ROLE_ARN", "ALIBABACLOUD_ROLE_ARN", "ALIBABA_CLOUD_BEARER_TOKEN",
+		"ALIBABA_CLOUD_ECS_METADATA_DISABLED", "ALIBABA_CLOUD_ENDPOINT_SUFFIX",
+		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", config.EnvDisableExternalProcess,
+	} {
+		t.Setenv(key, "")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	stsHost := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	for _, profileMode := range []config.AuthenticateMode{config.RamRoleArn, config.OIDC} {
+		for _, aiMode := range []string{"0", "1"} {
+			t.Run(string(profileMode)+"/ai="+aiMode, func(t *testing.T) {
+				t.Setenv(aimode.EnvAIMode, aiMode)
+				t.Cleanup(setTestHomeDir(t, t.TempDir()))
+				tokenFile := filepath.Join(t.TempDir(), "oidc-token")
+				require.NoError(t, os.WriteFile(tokenFile, []byte("sensitive-oidc-token"), 0600))
+				profile := config.Profile{
+					Name: "selected", Mode: profileMode, RegionId: "cn-hangzhou",
+					AccessKeyId: "test-key", AccessKeySecret: "test-secret",
+					RamRoleArn: "acs:ram::1234567890:role/test", RoleSessionName: "session",
+					StsEndpoint: stsHost,
+				}
+				if profileMode == config.OIDC {
+					profile.AccessKeyId, profile.AccessKeySecret = "", ""
+					profile.OIDCProviderARN = "acs:ram::1234567890:oidc-provider/test"
+					profile.OIDCTokenFile = tokenFile
+				}
+				fallback := config.Profile{
+					Name: "default", Mode: config.AK, RegionId: "cn-hangzhou",
+					AccessKeyId: "fallback-key", AccessKeySecret: "fallback-secret",
+				}
+				require.NoError(t, config.SaveConfiguration(&config.Configuration{
+					CurrentProfile: fallback.Name,
+					Profiles:       []config.Profile{fallback, profile},
+				}))
+				stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+				root := &cli.Command{Name: "aliyun"}
+				config.AddFlags(root.Flags())
+				AddFlags(root.Flags())
+				NewCommando(stdout, profile).InitWithCommand(root)
+				utils := &cli.Command{Name: "utils"}
+				utils.AddSubCommand(mcpproxy.NewMCPProxyCommand())
+				root.AddSubCommand(utils)
+				var normalized error
+				normalize := root.NormalizeError
+				root.NormalizeError = func(ctx *cli.Context, args []string, err error) error {
+					normalized = normalize(ctx, args, err)
+					return normalized
+				}
+				ctx := cli.NewCommandContext(stdout, stderr)
+				ctx.EnterCommand(root)
+				root.Execute(ctx, []string{"utils", "mcp-proxy", "--profile", "selected"})
+
+				require.Empty(t, stdout.String())
+				require.NotNil(t, normalized)
+				if exitErr, ok := normalized.(interface{ ExitCode() int }); ok {
+					require.Equal(t, 1, exitErr.ExitCode())
+				}
+				if aiMode == "0" {
+					require.True(t, strings.HasPrefix(stderr.String(), "ERROR: request to "+stsHost+" failed:"), stderr.String())
+				} else {
+					var envelope map[string]json.RawMessage
+					require.NoError(t, json.Unmarshal(stderr.Bytes(), &envelope), "%s", stderr.String())
+					require.Len(t, envelope, 3)
+					require.JSONEq(t, `"v1"`, string(envelope["schemaVersion"]))
+					var message string
+					require.NoError(t, json.Unmarshal(envelope["message"], &message))
+					require.True(t, strings.HasPrefix(message, "request to "+stsHost+" failed:"), message)
+					var recovery map[string]string
+					require.NoError(t, json.Unmarshal(envelope["recovery"], &recovery))
+					require.Len(t, recovery, 2)
+					require.Equal(t, "check_credential_service", recovery["action"])
+					require.Contains(t, recovery["hint"], "credential service")
+				}
+				for _, secret := range []string{"test-secret", "test-key", "fallback-key", "fallback-secret", "sensitive-oidc-token"} {
+					require.NotContains(t, stderr.String(), secret)
 				}
 			})
 		}

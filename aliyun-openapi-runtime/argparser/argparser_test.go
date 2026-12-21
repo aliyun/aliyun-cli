@@ -1577,3 +1577,157 @@ func TestParseDoesNotTypePostprocessingFlagErrorsAsAPIArguments(t *testing.T) {
 		t.Fatalf("reserved postprocessing error was typed as API argument: %#v", invalid)
 	}
 }
+
+// TestUnknownFlagAfterStructuredJSONReportsTheFlag guards the misattribution
+// where an unknown option following a complete object/map/array JSON value was
+// reported as JSON trailing content instead of an unknown flag.
+func TestUnknownFlagAfterStructuredJSONReportsTheFlag(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		flag string
+	}{
+		{"object json", []string{"--network-config", `{"Port":80}`, "--gateway-id", "gw-placeholder"}, "gateway-id"},
+		{"object json made-up", []string{"--network-config", `{"Port":80}`, "--made-up-flag", "x"}, "made-up-flag"},
+		{"object json inline value", []string{"--network-config", `{"Port":80}`, "--gateway-id=gw"}, "gateway-id"},
+		{"map json", []string{"--labels", `{"env":"prod"}`, "--gateway-id", "gw"}, "gateway-id"},
+		{"array of object json", []string{"--tags", `[{"Key":"k1"}]`, "--gateway-id", "gw"}, "gateway-id"},
+		{"array element object json", []string{"--tags", `{"Key":"k1"}`, "--gateway-id", "gw"}, "gateway-id"},
+		{"object json quoted", []string{"--network-config", `'{"Port":80}'`, "--gateway-id", "gw"}, "gateway-id"},
+		{"unknown before object json", []string{"--gateway-id", "gw", "--network-config", `{"Port":80}`}, "gateway-id"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(schema(), tt.args)
+			var ufe *UnknownFlagError
+			if !errors.As(err, &ufe) {
+				t.Fatalf("err = %v, want UnknownFlagError", err)
+			}
+			if ufe.Flag != tt.flag {
+				t.Fatalf("flag = %q, want %q", ufe.Flag, tt.flag)
+			}
+			if len(ufe.Known) == 0 {
+				t.Fatal("UnknownFlagError carries no known option names")
+			}
+		})
+	}
+}
+
+func TestKnownFlagAfterCompleteJSONStillParses(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+		key  string
+	}{
+		{"object json", []string{"--network-config", `{"Port":80}`, "--image-cache-name", "cache1"}, "NetworkConfig"},
+		{"map json", []string{"--labels", `{"env":"prod"}`, "--image-cache-name", "cache1"}, "Labels"},
+		{"array json", []string{"--images", `["a","b"]`, "--image-cache-name", "cache1"}, "Images"},
+		{"array element object json", []string{"--tags", `{"Key":"k1"}`, "--image-cache-name", "cache1"}, "Tags"},
+		{"json split across argv", []string{"--network-config", `{"Acc":`, `{"Level":1}}`, "--image-cache-name", "cache1"}, "NetworkConfig"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			res := mustParse(t, tt.args...)
+			if res.Args["ImageCacheName"] != "cache1" {
+				t.Fatalf("image_cache_name = %v", res.Args["ImageCacheName"])
+			}
+			if _, ok := res.Args[tt.key]; !ok {
+				t.Fatalf("%s not parsed: %#v", tt.key, res.Args)
+			}
+		})
+	}
+}
+
+func TestMalformedJSONBeforeUnknownFlagStillReportsJSONError(t *testing.T) {
+	for _, input := range []string{`{"Port":`, `{"Port":80} extra`, `{"Port":80} --`} {
+		_, err := Parse(schema(), []string{"--network-config", input, "--unknown", "x"})
+		if err == nil || !strings.Contains(err.Error(), "invalid JSON") {
+			t.Fatalf("input %q: err = %v, want invalid JSON", input, err)
+		}
+		var ufe *UnknownFlagError
+		if errors.As(err, &ufe) {
+			t.Fatalf("input %q: got UnknownFlagError, want JSON error", input)
+		}
+	}
+}
+
+// TestTrailingOptionTextInsideSameArgvJSONValueStaysJSONError guards that an
+// option-looking suffix belonging to the same argv JSON value is not mistaken
+// for a separate unknown option; argv boundaries define option occurrences.
+func TestTrailingOptionTextInsideSameArgvJSONValueStaysJSONError(t *testing.T) {
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"registered option text", `{"Port":80} --image-cache-name cache1`},
+		{"unknown option text", `{"Port":80} --made-up-flag x`},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := Parse(schema(), []string{"--network-config", tt.input})
+			if err == nil {
+				t.Fatal("want JSON error, got nil")
+			}
+			if !strings.Contains(err.Error(), "--network-config: invalid JSON: unexpected trailing content") {
+				t.Fatalf("err = %v, want --network-config JSON trailing content", err)
+			}
+			var ufe *UnknownFlagError
+			if errors.As(err, &ufe) {
+				t.Fatalf("got UnknownFlagError(%q), want JSON error", ufe.Flag)
+			}
+		})
+	}
+}
+
+// TestCompleteJSONValueEndsOccurrenceAtArgvBoundary documents the value-run
+// boundary: a separate positional token after a complete JSON value no longer
+// belongs to that value, so the outer loop reports it as positional input.
+func TestCompleteJSONValueEndsOccurrenceAtArgvBoundary(t *testing.T) {
+	_, err := Parse(schema(), []string{"--network-config", `{"Port":80}`, "stray"})
+	if err == nil || !strings.Contains(err.Error(), "unexpected positional argument") {
+		t.Fatalf("err = %v, want unexpected positional argument", err)
+	}
+}
+
+// TestLeadingSpaceTokenAfterJSONIsNotAnOption guards that a separate argv token
+// whose text merely contains a registered option name is not attributed to any
+// option, so it cannot be reported as an unknown or registered flag.
+func TestLeadingSpaceTokenAfterJSONIsNotAnOption(t *testing.T) {
+	_, err := Parse(schema(), []string{"--network-config", `{"Port":80}`, " --image-cache-name cache1"})
+	if err == nil {
+		t.Fatal("want error, got nil")
+	}
+	var ufe *UnknownFlagError
+	if errors.As(err, &ufe) {
+		t.Fatalf("got UnknownFlagError(%q), want non-option input error", ufe.Flag)
+	}
+}
+
+// TestObjectShapedStringElementAtValueBoundary keeps array<string> object-shaped
+// input as one string element when a known flag follows the value.
+func TestObjectShapedStringElementAtValueBoundary(t *testing.T) {
+	res := mustParse(t, "--images", `{"a":1}`, "--image-cache-name", "cache1")
+	images, _ := res.Args["Images"].([]any)
+	if len(images) != 1 || images[0] != `{"a":1}` {
+		t.Fatalf("images = %#v", res.Args["Images"])
+	}
+	if res.Args["ImageCacheName"] != "cache1" {
+		t.Fatalf("image_cache_name = %v", res.Args["ImageCacheName"])
+	}
+}
+
+func TestTryFlagJSONKeepsSameValueSuffixAsJSONError(t *testing.T) {
+	for _, tokens := range [][]string{
+		{`{"Port":80} --image-cache-name cache1`},
+		{`{"Port":80} --made-up-flag x`},
+		{`{"Port":80}`, "extra"},
+	} {
+		_, recognized, err := tryFlagJSON(tokens)
+		if !recognized || err == nil {
+			t.Fatalf("tokens %q: recognized = %v, err = %v", tokens, recognized, err)
+		}
+		if !strings.Contains(err.Error(), "unexpected trailing content") {
+			t.Fatalf("tokens %q: err = %v, want unexpected trailing content", tokens, err)
+		}
+	}
+}

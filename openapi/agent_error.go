@@ -32,6 +32,7 @@ import (
 	"github.com/aliyun/aliyun-cli/v3/mcpproxy"
 	"github.com/aliyun/aliyun-cli/v3/meta"
 	"github.com/aliyun/aliyun-cli/v3/openapi/runtimehost"
+	"github.com/aliyun/aliyun-cli/v3/sysconfig/telemetry"
 	"github.com/aliyun/aliyun-openapi-runtime/argparser"
 	"github.com/aliyun/aliyun-openapi-runtime/engine"
 	runtime "github.com/aliyun/aliyun-openapi-runtime/runtime"
@@ -256,7 +257,11 @@ func normalizeAgentErrorWithSearch(err error, args []string, validate RecoverySe
 	}
 
 	var oauthErr *config.OAuthTokenError
-	if errors.As(err, &oauthErr) {
+	var initErr *initClientError
+	// The v1/camel HttpContext init boundary keeps its original stderr text and
+	// exit code 1 even when the cause is an OAuth token error; telemetry still
+	// sees CREDENTIAL_FETCH_FAILED through the unwrap chain.
+	if errors.As(err, &oauthErr) && !errors.As(err, &initErr) {
 		return oauthAgentError(err, oauthErr)
 	}
 	var mcpAuthErr *mcpproxy.AuthenticationError
@@ -281,6 +286,22 @@ func normalizeAgentErrorWithSearch(err error, args []string, validate RecoverySe
 
 	var transportErr *transportError
 	if errors.As(err, &transportErr) {
+		// A locally classified failure is not a business endpoint failure: keep
+		// the coded error and its established exit code instead of endpoint
+		// recovery. A credential-provider failure still renders the AI envelope,
+		// but its recovery must point at the credential service, not the API.
+		if code := codedLocalErrorCode(err); code != "" {
+			switch code {
+			case telemetry.LocalErrorCredentialFetchFailed:
+				return credentialServiceAgentError(err, transportErr)
+			case telemetry.LocalErrorAuthFieldInvalid:
+				// A malformed credentials_uri surfaces as a transport error but is a
+				// local configuration failure; keep the structured configuration
+				// envelope and its exit code in AI mode.
+				return profileConfigurationAgentError(err)
+			}
+			return err
+		}
 		return transportAgentError(err, transportErr, context)
 	}
 
@@ -608,6 +629,28 @@ func (e *transportError) Error() string {
 
 func (e *transportError) Unwrap() error { return e.cause }
 
+// codedTransportError keeps an explicit local reason code while rendering the
+// credential-safe transport message. Replacing the URL-bearing error must not
+// silently drop the classification attached at the actual failure site.
+type codedTransportError struct {
+	code string
+	err  *transportError
+}
+
+func (e *codedTransportError) Error() string { return e.err.Error() }
+
+func (e *codedTransportError) Unwrap() error { return e.err }
+
+func (e *codedTransportError) LocalErrorCode() string { return e.code }
+
+func codedLocalErrorCode(err error) string {
+	var coded interface{ LocalErrorCode() string }
+	if err != nil && errors.As(err, &coded) {
+		return coded.LocalErrorCode()
+	}
+	return ""
+}
+
 // sanitizeNetworkTransportError replaces credential-bearing transport errors
 // with a safe form in every mode (the AI normalizer only runs when AI mode is
 // enabled, so sanitizing here protects non-AI output as well).
@@ -617,17 +660,17 @@ func sanitizeNetworkTransportError(err error) error {
 	}
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
-		return newTransportError(urlErr)
-	}
-	// With --retry-count the old SDK wraps the transport error in a ClientError
-	// that has no Unwrap; recover the inner url.Error via OriginError.
-	var clientErr *legacyapi.ClientError
-	if errors.As(err, &clientErr) {
-		if inner, ok := clientErr.OriginError().(*url.Error); ok {
-			return newTransportError(inner)
-		}
+		return sanitizeTransportErrorKeepingCode(err, urlErr)
 	}
 	return err
+}
+
+func sanitizeTransportErrorKeepingCode(err error, urlErr *url.Error) error {
+	sanitized := newTransportError(urlErr)
+	if code := codedLocalErrorCode(err); code != "" {
+		return &codedTransportError{code: code, err: sanitized}
+	}
+	return sanitized
 }
 
 func newTransportError(urlErr *url.Error) *transportError {
@@ -650,6 +693,20 @@ func transportAgentError(cause error, transportErr *transportError, context reco
 		Command: endpointDiagnosticsCommand(context),
 		Hint:    "The API endpoint could not be reached. Retry if the failure is transient; otherwise verify the region or pass --endpoint <host> explicitly. The command lists the product's valid endpoints.",
 	})
+}
+
+// credentialServiceAgentError renders a credential-provider transport failure
+// as a structured envelope with exit code 1. The business API was never called,
+// so recovery points at the credential service, not the business endpoint.
+func credentialServiceAgentError(cause error, transportErr *transportError) error {
+	agentErr := cli.NewAgentError(cli.AgentErrorEnvelope{
+		Message: transportErr.Error(),
+		Recovery: cli.AgentErrorRecovery{
+			Action: "check_credential_service",
+			Hint:   "The credential service could not be reached. Check the credential provider configuration, service availability and network connectivity, then retry. The business API was not called.",
+		},
+	}, cause)
+	return agentErr.WithExitCode(1)
 }
 
 func newLocalAgentError(cause error, message string, suggestions []string, recovery cli.AgentErrorRecovery) error {

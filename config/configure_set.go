@@ -42,7 +42,7 @@ func NewConfigureSetCommand() *cli.Command {
 func doConfigureSet(ctx *cli.Context) error {
 	config, err := loadOrCreateConfiguration()
 	if err != nil {
-		return fmt.Errorf("load configuration failed %v", err)
+		return fmt.Errorf("load configuration failed %w", err)
 	}
 
 	flags := ctx.Flags()
@@ -60,7 +60,7 @@ func doConfigureSet(ctx *cli.Context) error {
 	if ok {
 		profile, err = LoadProfile(path, profileName)
 		if err != nil {
-			return fmt.Errorf("load configuration file failed %v", err)
+			return fmt.Errorf("load configuration file failed %w", err)
 		}
 	}
 
@@ -177,14 +177,14 @@ func doConfigureSet(ctx *cli.Context) error {
 
 	err = profile.Validate()
 	if err != nil {
-		return fmt.Errorf("fail to set configuration: %v", err)
+		return fmt.Errorf("fail to set configuration: %w", err)
 	}
 
 	config.PutProfile(profile)
 	config.CurrentProfile = profile.Name
 	err = hookSaveConfigurationWithContext(SaveConfigurationWithContext)(ctx, config)
 	if err != nil {
-		return fmt.Errorf("save configuration failed %v", err)
+		return fmt.Errorf("save configuration failed %w", err)
 	}
 	return nil
 }

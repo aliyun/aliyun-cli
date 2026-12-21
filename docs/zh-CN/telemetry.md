@@ -20,7 +20,7 @@
 | 安装实例标识 | `instanceId` | 在本机随机生成的安装实例标识，不基于账号或硬件信息生成；可通过 `purge` 重置。 |
 | 命令信息 | `commandType`、`command`、`parameterNames` | 命令实现类型、命令及子命令名称、命名参数的名称；不记录业务参数值。 |
 | 执行结果 | `status`、`durationMs`、`localErrorCode`、`apiErrorCode`、`httpStatusCode` | 执行结果、命令执行耗时、结构化错误码和 HTTP 状态码；不记录错误文案。 |
-| 系统环境 | `os`、`arch`、`goVersion`、`linuxDistroName`、`linuxDistroId`、`linuxDistroVersion` | 操作系统、CPU 架构、Go 运行时版本及适用时的 Linux 发行版信息。 |
+| 系统环境 | `os`、`arch`、`goVersion`、`osVersion`、`osBuild`、`osProductType`、`linuxKernelVersion`、`linuxDistroName`、`linuxDistroId`、`linuxDistroVersion` | 操作系统、CPU 架构、Go 运行时版本及适用时的系统版本与 Linux 发行版信息。macOS 的 `osVersion` 为完整产品版本（如 `12.7.6`）；Windows 的 `osVersion` 为主次版本、`osBuild` 为构建号、`osProductType` 为产品类型（`workstation`、`server` 或 `domain_controller`）；Linux 的 `linuxKernelVersion` 仅记录当前运行环境的内核主次版本（如 `5.15`），不包含补丁版本及构建后缀。系统版本信息获取失败时，省略对应字段。 |
 | 终端环境 | `shellType`、`stdinIsTTY`、`locale` | Shell 类型、标准输入是否连接终端、语言及编码设置。 |
 | 环境变量名称 | `environmentVariableNames` | 只记录符合格式限制的 `ALIBABA_CLOUD_` 前缀环境变量名称；不记录这些变量的值。 |
 | 配置与集成 | `authMode`、`authModeSource`、`aiModeEnabled`、`agentName` | 认证模式、配置模式的选择来源、是否开启 AI 模式，以及识别到的已知 Agent 类型；不包含认证凭据。 |

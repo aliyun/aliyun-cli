@@ -17,8 +17,10 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -183,7 +185,7 @@ func (cp *Profile) UnmarshalJSON(data []byte) error {
 
 func (cp *Profile) Validate() error {
 	if cp.RegionId == "" {
-		return fmt.Errorf("region can't be empty")
+		return withCode(codeProfileNotConfigured, fmt.Errorf("region can't be empty"))
 	}
 
 	if !IsRegion(cp.RegionId) {
@@ -191,7 +193,7 @@ func (cp *Profile) Validate() error {
 	}
 
 	if cp.Mode == "" {
-		return fmt.Errorf("profile %s is not configure yet, run `aliyun configure --profile %s` first", cp.Name, cp.Name)
+		return withCode(codeProfileNotConfigured, fmt.Errorf("profile %s is not configure yet, run `aliyun configure --profile %s` first", cp.Name, cp.Name))
 	}
 
 	switch cp.Mode {
@@ -203,8 +205,8 @@ func (cp *Profile) Validate() error {
 			return err
 		}
 		if cp.StsToken == "" {
-			return fmt.Errorf("sts_token is not configured for profile '%s'. Run `aliyun configure --profile %s --mode StsToken` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("sts_token is not configured for profile '%s'. Run `aliyun configure --profile %s --mode StsToken` to set it",
+				cp.Name, cp.Name))
 		}
 	case RamRoleArn:
 		err := cp.ValidateAK()
@@ -212,90 +214,90 @@ func (cp *Profile) Validate() error {
 			return err
 		}
 		if cp.RamRoleArn == "" {
-			return fmt.Errorf("ram_role_arn is not configured for profile '%s'. Run `aliyun configure --profile %s --mode RamRoleArn` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("ram_role_arn is not configured for profile '%s'. Run `aliyun configure --profile %s --mode RamRoleArn` to set it",
+				cp.Name, cp.Name))
 		}
 		if cp.RoleSessionName == "" {
-			return fmt.Errorf("role_session_name is not configured for profile '%s'. Run `aliyun configure --profile %s --mode RamRoleArn` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("role_session_name is not configured for profile '%s'. Run `aliyun configure --profile %s --mode RamRoleArn` to set it",
+				cp.Name, cp.Name))
 		}
 	case EcsRamRole, RamRoleArnWithEcs:
 	case RsaKeyPair:
 		if cp.PrivateKey == "" {
-			return fmt.Errorf("private_key is not configured for profile '%s'. Run `aliyun configure --profile %s --mode RsaKeyPair` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("private_key is not configured for profile '%s'. Run `aliyun configure --profile %s --mode RsaKeyPair` to set it",
+				cp.Name, cp.Name))
 		}
 		if cp.KeyPairName == "" {
-			return fmt.Errorf("key_pair_name is not configured for profile '%s'. Run `aliyun configure --profile %s --mode RsaKeyPair` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("key_pair_name is not configured for profile '%s'. Run `aliyun configure --profile %s --mode RsaKeyPair` to set it",
+				cp.Name, cp.Name))
 		}
 	case External:
 		if cp.ProcessCommand == "" {
-			return fmt.Errorf("process_command is not configured for profile '%s'. Run `aliyun configure --profile %s --mode External` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("process_command is not configured for profile '%s'. Run `aliyun configure --profile %s --mode External` to set it",
+				cp.Name, cp.Name))
 		}
 	case CredentialsURI:
 		if cp.CredentialsURI == "" {
-			return fmt.Errorf("credentials_uri is not configured for profile '%s'. Run `aliyun configure --profile %s --mode CredentialsURI` or set ALIBABA_CLOUD_CREDENTIALS_URI environment variable",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("credentials_uri is not configured for profile '%s'. Run `aliyun configure --profile %s --mode CredentialsURI` or set ALIBABA_CLOUD_CREDENTIALS_URI environment variable",
+				cp.Name, cp.Name))
 		}
 	case OIDC:
 		if cp.OIDCProviderARN == "" {
-			return fmt.Errorf("oidc_provider_arn is not configured for profile '%s'. Run `aliyun configure --profile %s --mode OIDC` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("oidc_provider_arn is not configured for profile '%s'. Run `aliyun configure --profile %s --mode OIDC` to set it",
+				cp.Name, cp.Name))
 		}
 		if cp.OIDCToken == "" && cp.OIDCTokenFile == "" {
-			return fmt.Errorf("oidc_token or oidc_token_file is not configured for profile '%s'. Run `aliyun configure --profile %s --mode OIDC` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("oidc_token or oidc_token_file is not configured for profile '%s'. Run `aliyun configure --profile %s --mode OIDC` to set it",
+				cp.Name, cp.Name))
 		}
 		if cp.RamRoleArn == "" {
-			return fmt.Errorf("ram_role_arn is not configured for profile '%s'. Run `aliyun configure --profile %s --mode OIDC` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("ram_role_arn is not configured for profile '%s'. Run `aliyun configure --profile %s --mode OIDC` to set it",
+				cp.Name, cp.Name))
 		}
 		if cp.RoleSessionName == "" {
-			return fmt.Errorf("role_session_name is not configured for profile '%s'. Run `aliyun configure --profile %s --mode OIDC` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("role_session_name is not configured for profile '%s'. Run `aliyun configure --profile %s --mode OIDC` to set it",
+				cp.Name, cp.Name))
 		}
 	case ChainableRamRoleArn:
 		if cp.SourceProfile == "" {
-			return fmt.Errorf("source_profile is not configured for profile '%s'. Run `aliyun configure --profile %s --mode ChainableRamRoleArn` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("source_profile is not configured for profile '%s'. Run `aliyun configure --profile %s --mode ChainableRamRoleArn` to set it",
+				cp.Name, cp.Name))
 		}
 		if cp.RamRoleArn == "" {
-			return fmt.Errorf("ram_role_arn is not configured for profile '%s'. Run `aliyun configure --profile %s --mode ChainableRamRoleArn` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("ram_role_arn is not configured for profile '%s'. Run `aliyun configure --profile %s --mode ChainableRamRoleArn` to set it",
+				cp.Name, cp.Name))
 		}
 		if cp.RoleSessionName == "" {
-			return fmt.Errorf("role_session_name is not configured for profile '%s'. Run `aliyun configure --profile %s --mode ChainableRamRoleArn` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("role_session_name is not configured for profile '%s'. Run `aliyun configure --profile %s --mode ChainableRamRoleArn` to set it",
+				cp.Name, cp.Name))
 		}
 	case CloudSSO:
 		if cp.SSOSession != "" {
 			if err := validateSSOSessionName(cp.SSOSession); err != nil {
-				return err
+				return withCode(codeAuthFieldInvalid, err)
 			}
 		}
 		if cp.CloudSSOSignInUrl == "" && cp.SSOSession == "" {
-			return fmt.Errorf("cloud_sso_sign_in_url is not configured for profile '%s'. Run `aliyun configure --profile %s --mode CloudSSO` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("cloud_sso_sign_in_url is not configured for profile '%s'. Run `aliyun configure --profile %s --mode CloudSSO` to set it",
+				cp.Name, cp.Name))
 		}
 	case OAuth:
 		if cp.OAuthSiteType != "CN" && cp.OAuthSiteType != "INTL" {
-			return fmt.Errorf("invalid oauth_site_type '%s' for profile '%s', should be CN or INTL. Run `aliyun configure --profile %s --mode OAuth` to set it",
-				cp.OAuthSiteType, cp.Name, cp.Name)
+			return withCode(oauthSiteTypeReasonCode(cp.OAuthSiteType), fmt.Errorf("invalid oauth_site_type '%s' for profile '%s', should be CN or INTL. Run `aliyun configure --profile %s --mode OAuth` to set it",
+				cp.OAuthSiteType, cp.Name, cp.Name))
 		}
 	case BearerToken:
 		if err := cp.normalizeBearerTokenFields(); err != nil {
-			return err
+			return withCode(codeAuthFieldInvalid, err)
 		}
 		if cp.BearerTokenValue == "" {
-			return fmt.Errorf("bearer_token is not configured for profile '%s'. Run `aliyun configure --profile %s --mode BearerToken` to set it",
-				cp.Name, cp.Name)
+			return withCode(codeAuthFieldMissing, fmt.Errorf("bearer_token is not configured for profile '%s'. Run `aliyun configure --profile %s --mode BearerToken` to set it",
+				cp.Name, cp.Name))
 		}
 	case Anonymous:
 		// Anonymous mode: no credential validation needed
 	default:
-		return fmt.Errorf("invalid mode: %s", cp.Mode)
+		return withCode(codeAuthModeInvalid, fmt.Errorf("invalid mode: %s", cp.Mode))
 	}
 	return nil
 }
@@ -514,12 +516,12 @@ func AutoModeRecognition(cp *Profile) {
 
 func (cp *Profile) ValidateAK() error {
 	if len(cp.AccessKeyId) == 0 {
-		return fmt.Errorf("access_key_id is not configured for profile '%s'. Run `aliyun configure --profile %s --mode %s` to set it",
-			cp.Name, cp.Name, cp.Mode)
+		return withCode(codeAuthFieldMissing, fmt.Errorf("access_key_id is not configured for profile '%s'. Run `aliyun configure --profile %s --mode %s` to set it",
+			cp.Name, cp.Name, cp.Mode))
 	}
 	if len(cp.AccessKeySecret) == 0 {
-		return fmt.Errorf("access_key_secret is not configured for profile '%s'. Run `aliyun configure --profile %s --mode %s` to set it",
-			cp.Name, cp.Name, cp.Mode)
+		return withCode(codeAuthFieldMissing, fmt.Errorf("access_key_secret is not configured for profile '%s'. Run `aliyun configure --profile %s --mode %s` to set it",
+			cp.Name, cp.Name, cp.Mode))
 	}
 	return nil
 }
@@ -880,12 +882,12 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 	switch cp.Mode {
 	case AK:
 		if cp.AccessKeyId == "" || cp.AccessKeySecret == "" {
-			err = fmt.Errorf("AccessKeyId/AccessKeySecret is empty! run `aliyun configure` first")
+			err = withCode(codeAuthFieldMissing, fmt.Errorf("AccessKeyId/AccessKeySecret is empty! run `aliyun configure` first"))
 			return
 		}
 
 		if cp.RegionId == "" {
-			err = fmt.Errorf("default RegionId is empty! run `aliyun configure` first")
+			err = withCode(codeProfileNotConfigured, fmt.Errorf("default RegionId is empty! run `aliyun configure` first"))
 			return
 		}
 
@@ -929,12 +931,12 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 			SetRoleName(cp.RamRoleName)
 		client, err := credentialsv2.NewCredential(config)
 		if err != nil {
-			return nil, err
+			return nil, withCode(codeCredentialFetchFailed, err)
 		}
 		// 从 ECS RAM Role 获取中间 STS
 		model, err := client.GetCredential()
 		if err != nil {
-			return nil, err
+			return nil, withCode(codeCredentialFetchFailed, err)
 		}
 
 		// 扮演最终角色
@@ -953,7 +955,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		// 从 configuration 中重新获取 source profile
 		source, loaded := cp.parent.GetProfile(profileName)
 		if !loaded {
-			err = fmt.Errorf("can not load the source profile: %s", profileName)
+			err = withCode(codeProfileNotFound, fmt.Errorf("can not load the source profile: %s", profileName))
 			return
 		}
 		source.parent = cp.parent
@@ -969,7 +971,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		model, err3 := middle.GetCredential()
 
 		if err3 != nil {
-			err = err3
+			err = credentialFetchError(err3)
 			return
 		}
 
@@ -1000,7 +1002,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 
 		args, err := splitProcessCommand(cp.ProcessCommand)
 		if err != nil {
-			return nil, fmt.Errorf("profile %s: %s", cp.Name, err.Error())
+			return nil, withCode(codeAuthFieldInvalid, fmt.Errorf("profile %s: %s", cp.Name, err.Error()))
 		}
 		cmd := exec.Command(args[0], args[1:]...)
 
@@ -1015,7 +1017,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		// 执行命令
 		err = cmd.Run()
 		if err != nil {
-			return nil, err
+			return nil, withCode(codeCredentialFetchFailed, err)
 		}
 
 		// 只解析标准输出
@@ -1026,7 +1028,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		if err != nil {
 			fmt.Println(cp.ProcessCommand)
 			fmt.Println(string(buf))
-			return nil, err
+			return nil, withCode(codeCredentialFetchFailed, err)
 		}
 		// Only the materials the process actually printed came from it. Inputs
 		// the credentials library fills from the environment must keep `e` (or
@@ -1062,22 +1064,25 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		}
 
 		if uri == "" {
-			return nil, fmt.Errorf("invalid credentials uri")
+			return nil, withCode(codeAuthFieldMissing, fmt.Errorf("invalid credentials uri"))
 		}
 
 		res, err := endpoint.HTTPGet(uri)
 		if err != nil {
-			return nil, err
+			if isCredentialsURISyntaxError(err) || credentialsURIStructureError(uri) != nil {
+				return nil, withCode(codeAuthFieldInvalid, err)
+			}
+			return nil, withCode(codeCredentialFetchFailed, err)
 		}
 
 		if res.StatusCode != 200 {
-			return nil, fmt.Errorf("get credentials from %s failed, status code %d", uri, res.StatusCode)
+			return nil, withCode(codeCredentialFetchFailed, fmt.Errorf("get credentials from %s failed, status code %d", uri, res.StatusCode))
 		}
 
 		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
 		if err != nil {
-			return nil, err
+			return nil, withCode(codeCredentialFetchFailed, err)
 		}
 
 		type Response struct {
@@ -1090,11 +1095,11 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		var response Response
 		err = json.Unmarshal(body, &response)
 		if err != nil {
-			return nil, fmt.Errorf("unmarshal credentials failed, the body %s", string(body))
+			return nil, withCode(codeCredentialFetchFailed, fmt.Errorf("unmarshal credentials failed, the body %s", string(body)))
 		}
 
 		if response.Code != "Success" {
-			return nil, fmt.Errorf("get sts token err, Code is not Success")
+			return nil, withCode(codeCredentialFetchFailed, fmt.Errorf("get sts token err, Code is not Success"))
 		}
 
 		config.SetType("sts").
@@ -1119,7 +1124,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 				return nil, loadErr
 			}
 			if session.AccessToken == "" || session.ExpiresAt <= util.GetCurrentUnixTime() {
-				return nil, ssoLoginRequired(cp.SSOSession)
+				return nil, withCode(codeProfileNotConfigured, ssoLoginRequired(cp.SSOSession))
 			}
 			cp.CloudSSOSignInUrl, cp.AccessToken, cp.CloudSSOAccessTokenExpire = session.SignInURL, session.AccessToken, session.ExpiresAt
 		}
@@ -1130,17 +1135,17 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		// check access token expiration
 		if cp.CloudSSOSignInUrl == "" || cp.CloudSSOAccountId == "" || cp.CloudSSOAccessConfig == "" {
 			reLoginCommand := fmt.Sprintf("aliyun configure --profile %s --mode CloudSSO", cp.Name)
-			return nil, fmt.Errorf(i18n.T(
+			return nil, withCode(codeAuthFieldMissing, fmt.Errorf(i18n.T(
 				"CloudSSO sign in url or account id or access config is empty, please configure with command: %s",
-				"CloudSSO登录链接或账号ID或访问配置无效，请通过命令：%s 重新完成配置").GetMessage(), reLoginCommand)
+				"CloudSSO登录链接或账号ID或访问配置无效，请通过命令：%s 重新完成配置").GetMessage(), reLoginCommand))
 		}
 		if cp.CloudSSOAccessTokenExpire == 0 || cp.CloudSSOAccessTokenExpire <= currentUnixTime {
 			// not support refresh access token yet, need to re-login
 			var reLoginCommand string
 			reLoginCommand = fmt.Sprintf("aliyun configure --profile %s", cp.Name)
-			return nil, fmt.Errorf(i18n.T(
+			return nil, withCode(codeProfileNotConfigured, fmt.Errorf(i18n.T(
 				"CloudSSO access token is expired, please re-login with command: %s",
-				"CloudSSO访问令牌已过期，请通过命令：%s 重新登录").GetMessage(), reLoginCommand)
+				"CloudSSO访问令牌已过期，请通过命令：%s 重新登录").GetMessage(), reLoginCommand))
 
 		}
 		if stsExpiration == 0 || stsExpiration <= currentUnixTime ||
@@ -1149,7 +1154,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 				&cp.AccessToken, &cp.CloudSSOAccessConfig, &cp.CloudSSOAccountId, httpClient)
 			if err != nil {
 				println(i18n.T("Create STS from CloudSSO failed", "从 CloudSSO 接口创建STS凭证失败，请重试或检查配置是否错误").GetMessage())
-				return nil, err
+				return nil, withCode(codeCredentialFetchFailed, err)
 			}
 			// update
 			cp.AccessKeyId = token.AccessKeyId
@@ -1207,7 +1212,10 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 			// 尝试刷新
 			err := exchangeFromOAuthFunc(ctx.Stdout(), cp)
 			if err != nil {
-				return nil, err
+				if hasLocalErrorCode(err) {
+					return nil, err
+				}
+				return nil, withCode(codeCredentialFetchFailed, err)
 			}
 			// The exchange replaced the whole STS triple with fresh materials from
 			// the OAuth login chain, so a flag/env token that was overlaid before
@@ -1236,7 +1244,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		}
 
 	default:
-		return nil, fmt.Errorf("unexcepted certificate mode: %s", cp.Mode)
+		return nil, withCode(codeAuthModeInvalid, fmt.Errorf("unexcepted certificate mode: %s", cp.Mode))
 	}
 
 	if proxyHost != nil {
@@ -1250,7 +1258,7 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 
 	cred, credErr := credentialsv2.NewCredential(config)
 	if credErr != nil {
-		return nil, credErr
+		return nil, withCode(codeCredentialFetchFailed, credErr)
 	}
 	if resolvedPath == nil {
 		resolvedPath = cp.materializedCredentialPath()
@@ -1269,10 +1277,40 @@ func (cp *Profile) GetCredential(ctx *cli.Context, proxyHost *string) (cred cred
 		}
 	}
 	cp.resolvedCredentialPath = resolvedPath
-	return cred, nil
+	return WrapCredentialFetch(cred), nil
 }
 
 var saveConfigurationFunc = SaveConfigurationWithContext
+
+// isCredentialsURISyntaxError reports a URL that fails to parse while the
+// request is being built, before any network I/O. A malformed credentials_uri
+// is a local configuration error, not a provider fetch failure.
+func isCredentialsURISyntaxError(err error) bool {
+	var urlErr *url.Error
+	return errors.As(err, &urlErr) && urlErr.Op == "parse"
+}
+
+// credentialsURIStructureError reports a credentials_uri that cannot form an
+// HTTP(S) request from its own structure: no scheme, a non-HTTP(S) scheme, or
+// no host. Such values fail locally before any network I/O, so they are local
+// configuration errors rather than credential provider fetch failures.
+func credentialsURIStructureError(uri string) error {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if u.Host == "" {
+			return fmt.Errorf("credentials_uri has no host")
+		}
+		return nil
+	case "":
+		return fmt.Errorf("credentials_uri has no scheme")
+	default:
+		return fmt.Errorf("credentials_uri uses unsupported scheme %q", u.Scheme)
+	}
+}
 
 func (cp *Profile) GetRuntimeEnv(ctx *cli.Context) (map[string]string, error) {
 	if err := endpoint.Validate(); err != nil {
@@ -1300,7 +1338,7 @@ func (cp *Profile) GetRuntimeEnv(ctx *cli.Context) (map[string]string, error) {
 		}
 		m, err := cred.GetCredential()
 		if err != nil {
-			return nil, err
+			return nil, credentialFetchError(err)
 		}
 		envs["ALIBABA_CLOUD_ACCESS_KEY_ID"] = *m.AccessKeyId
 		envs["ALIBABA_CLOUD_ACCESS_KEY_SECRET"] = *m.AccessKeySecret
