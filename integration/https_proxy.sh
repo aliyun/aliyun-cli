@@ -1,15 +1,13 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
+: "${ALIBABA_CLOUD_SECURITY_TOKEN:?temporary credentials required}"
+: "${REGION_ID:?STS region required}"
 
-export HTTPS_PROXY=https://1.2.3.4:8080/
-
-cmd="aliyun sts GetCallerIdentity --access-key-id $ACCESS_KEY_ID --access-key-secret $ACCESS_KEY_SECRET --region $REGION_ID  2>&1"
-g_var=$(eval $cmd)
-
-err=$(echo $g_var | grep -i -e "proxyconnect tcp" -e "timeout")
-
-if [[ $err == "" ]]
-then
+# Fail locally instead of sending a request to an external proxy.
+unset NO_PROXY no_proxy https_proxy
+export HTTPS_PROXY=http://127.0.0.1:1
+if result=$(aliyun sts GetCallerIdentity --secure --region "$REGION_ID" 2>&1); then
+    echo "Expected the unreachable HTTPS proxy to prevent the STS request" >&2
     exit 1
 fi
-
-exit 0
+[[ "$result" == *"127.0.0.1:1"* && "$result" == *"connect"* ]]

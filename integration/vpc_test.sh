@@ -1,57 +1,32 @@
-#!/bin/bash
+#!/usr/bin/env bash
+set -euo pipefail
+: "${ALIBABA_CLOUD_SECURITY_TOKEN:?temporary credentials required}"
+: "${REGION_ID:?VPC region required}"
+: "${CLI_CI_SESSION:?unique run name required}"
 
-g_var=
-g_error=0
-
-do_command() {
-	if [[ $2 != $force && $g_error -eq 1 ]]
-	then
-		g_var=
-		return $g_error
-	fi
-
-	cmd="$1 --access-key-id $ACCESS_KEY_ID --access-key-secret $ACCESS_KEY_SECRET --region $REGION_ID 2>&1"
-
-	echo "Command<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<"
-	echo $cmd
-	echo ">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>Command"
-
-	g_var=$(eval $cmd)
-
-	echo "Result<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<"
-	echo $g_var
-	echo ">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>Result"
-
-	err=$(echo $g_var | grep -i -e "error" -e "panic")
-
-	if [[ $2 != $force && $err != "" ]]
-	then
-		g_var=
-		g_error=1
-		return $g_error
-	fi
-
-	return 0
+vpc_id=
+cleanup() {
+    local status=$?
+    trap - EXIT
+    if [[ -n "$vpc_id" ]]; then
+        # The VPC may still be Pending immediately after creation.
+        for delay in 0 2 5 10 20 30; do
+            sleep "$delay"
+            if aliyun vpc DeleteVpc --VpcId "$vpc_id" --region "$REGION_ID" \
+                --secure >/dev/null 2>&1; then
+                exit "$status"
+            fi
+        done
+        echo "Could not remove $vpc_id in $REGION_ID" >&2
+        exit 1
+    fi
+    exit "$status"
 }
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
-vpc_test() {
-	which aliyun
-
-	do_command "aliyun vpc CreateVpc"
-
-	id=$(echo $g_var | jq '.VpcId')
-
-	echo "###### Try to test instance $id ######"
-
-	sleep 3
-
-	do_command "aliyun vpc DeleteVpc --VpcId $id"
-
-	return $g_error
-}
-
-vpc_test
-
-echo "test result is $g_error"
-
-exit $g_error
+vpc_id=$(aliyun vpc CreateVpc --VpcName "$CLI_CI_SESSION" --ClientToken "$CLI_CI_SESSION" \
+    --Tag.1.Key cli-ci --Tag.1.Value github-aliyun-cli \
+    --region "$REGION_ID" --secure |
+    jq -er '.VpcId | strings | select(test("^vpc-[a-zA-Z0-9]+$"))')
+echo "Created $vpc_id in $REGION_ID for $CLI_CI_SESSION"

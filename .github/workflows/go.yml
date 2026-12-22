@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [ master ]
 
+permissions:
+  contents: read
+
 jobs:
 
   build:
@@ -13,7 +16,6 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    environment: CI
     steps:
     - uses: actions/checkout@v4
       with:
@@ -46,15 +48,3 @@ jobs:
 
     - name: CLI smoke test
       run: bash tools/smoke.sh
-
-    - run: |
-        make build
-        make install
-        bash ./integration/vpc_test.sh
-        bash ./integration/oss_test.sh
-        bash ./integration/https_proxy.sh
-      if: env.ACCESS_KEY_ID != '' && env.ACCESS_KEY_SECRET != '' && matrix.os != 'windows-latest'
-      env:
-        ACCESS_KEY_ID: ${{ secrets.ACCESS_KEY_ID }}
-        ACCESS_KEY_SECRET: ${{ secrets.ACCESS_KEY_SECRET }}
-        REGION_ID: ${{ secrets.REGION_ID }}
