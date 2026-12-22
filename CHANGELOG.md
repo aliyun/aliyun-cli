@@ -2,6 +2,14 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.7.2
+
+17 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/4caa0f14896cdd7f7857d96e44b9f58c502bc95a...94df71d0eac14f54c76d9355f234c7fbb93b11ac)
+
+Check whether these API removals affect your scripts.
+
+- Dyvmsapi (`2017-05-25`) — `SingleCallByVideo`.
+
 ### v3.7.1
 
 22 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/97ca5791ab47ca34587eb2e1957186741b2b733e...4caa0f14896cdd7f7857d96e44b9f58c502bc95a)
