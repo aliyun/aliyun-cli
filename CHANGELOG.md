@@ -2,6 +2,14 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.7.5
+
+39 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/cf2b21f163f5f8feb594c65167bc70997b0e438e...aa75ee2b25bbf0ad9a58514ff579e72e1e767dc0)
+
+Check whether these API removals affect your scripts.
+
+- PaiStudio (`2022-01-12`) — `GetNodeMetrics`.
+
 ### v3.7.4
 
 1 cloud product had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/12b45bbee6ccde637aa0a43bcc4d6c5365e5dd0e...cf2b21f163f5f8feb594c65167bc70997b0e438e)
