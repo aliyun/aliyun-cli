@@ -2,6 +2,10 @@
 
 Release notes are also published at https://github.com/aliyun/aliyun-cli/releases. This file summarizes the major changes in each version.
 
+### v3.7.6
+
+17 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/ce2b8b2f37eef0c30089f299c710508dbff1eef0...67a082c1c06813b0830f2b74e70a07e90d749388)
+
 ### v3.7.5
 
 46 cloud products had API changes. [Compare Meta snapshots](https://github.com/aliyun/aliyun-openapi-meta/compare/cf2b21f163f5f8feb594c65167bc70997b0e438e...ce2b8b2f37eef0c30089f299c710508dbff1eef0)
