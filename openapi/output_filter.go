@@ -207,7 +207,10 @@ func (a *TableOutputFilter) FormatTable(rowPath string, colNames []string, v int
 		}
 		if dataType == 1 {
 			for _, colName := range colNames[index:] {
-				v, _ := jmespath.Search(colName, row)
+				v, err := jmespath.Search(colName, row)
+				if err != nil {
+					return "", fmt.Errorf("jmespath: '%s' failed %s", colName, err)
+				}
 				s = fmt.Sprintf("%v", v)
 				r = append(r, s)
 			}

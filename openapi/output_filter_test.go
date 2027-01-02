@@ -16,8 +16,10 @@ package openapi
 import (
 	"github.com/aliyun/aliyun-cli/v3/cli"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"bufio"
+	"bytes"
 	"testing"
 )
 
@@ -126,4 +128,80 @@ func TestTableOutputFilter_FormatTable(t *testing.T) {
 func TestUnquoteString(t *testing.T) {
 	str := UnquoteString(`"nicai"`)
 	assert.Equal(t, "nicai", str)
+}
+
+func nativeTableOutput(t *testing.T, input, columns string, numbered bool) (string, error) {
+	t.Helper()
+	ctx := cli.NewCommandContext(new(bytes.Buffer), new(bytes.Buffer))
+	ctx.Flags().Add(NewOutputFlag())
+	flag := OutputFlag(ctx.Flags())
+	flag.SetAssigned(true)
+	for i := range flag.Fields {
+		switch flag.Fields[i].Key {
+		case "cols":
+			flag.Fields[i].SetAssigned(true)
+			flag.Fields[i].SetValue(columns)
+		case "rows":
+			flag.Fields[i].SetAssigned(true)
+			flag.Fields[i].SetValue("Items")
+		case "num":
+			if numbered {
+				flag.Fields[i].SetAssigned(true)
+				flag.Fields[i].SetValue("true")
+			}
+		}
+	}
+	filter := GetOutputFilter(ctx)
+	require.NotNil(t, filter)
+	return filter.FilterOutput(input)
+}
+
+func requireNativeColumnError(t *testing.T, columns, invalidColumn string) {
+	t.Helper()
+	output, err := nativeTableOutput(t,
+		`{"Items":[{"Name":"Alice","Metadata":{"Name":"Anne"}}]}`, columns, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "jmespath: '"+invalidColumn+"' failed")
+	require.Empty(t, output)
+}
+
+func TestTableOutputFilter_ColumnInvalidNestedPath(t *testing.T) {
+	requireNativeColumnError(t, "Metadata..Name", "Metadata..Name")
+}
+
+func TestTableOutputFilter_ColumnUnclosedIndex(t *testing.T) {
+	requireNativeColumnError(t, "Metadata[", "Metadata[")
+}
+
+func TestTableOutputFilter_ColumnUnclosedIdentifier(t *testing.T) {
+	requireNativeColumnError(t, `"Name`, `"Name`)
+}
+
+func TestTableOutputFilter_ColumnErrorAfterValidColumn(t *testing.T) {
+	requireNativeColumnError(t, "Name,Metadata[", "Metadata[")
+}
+
+func TestTableOutputFilter_NativeMissingValidField(t *testing.T) {
+	output, err := nativeTableOutput(t, `{"Items":[{"Name":"Alice"}]}`, "Name,Missing", false)
+	require.NoError(t, err)
+	require.Equal(t, "Name  | Missing\n----  | -------\nAlice | <nil>\n", output)
+}
+
+func TestTableOutputFilter_NativeNestedFieldsWithNumber(t *testing.T) {
+	output, err := nativeTableOutput(t,
+		`{"Items":[{"Metadata":{"Name":"Anne"},"Status":"Ready"}]}`, "Metadata.Name,Status", true)
+	require.NoError(t, err)
+	require.Equal(t, "Num | Metadata.Name | Status\n--- | ------------- | ------\n0   | Anne          | Ready\n", output)
+}
+
+func TestTableOutputFilter_NativeEmptyRows(t *testing.T) {
+	output, err := nativeTableOutput(t, `{"Items":[]}`, "Name,Status", false)
+	require.NoError(t, err)
+	require.Equal(t, "Name | Status\n---- | ------\n", output)
+}
+
+func TestTableOutputFilter_NativeArrayColumns(t *testing.T) {
+	output, err := nativeTableOutput(t, `{"Items":[["Alice","Ready"]]}`, "Name:0,Status:1", false)
+	require.NoError(t, err)
+	require.Equal(t, "Name  | Status\n----  | ------\nAlice | Ready\n", output)
 }
